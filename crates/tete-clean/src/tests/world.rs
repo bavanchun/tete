@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use tete_core::host::{Folders, InstalledApp, Launch, Process};
 use tete_core::{
-    Action, Area, Drive, Finding, Group, Guard, Host, Identity, Phrase, Target, Trash, TrashError, TrashRef,
+    Action, Area, Drive, ExpectedItem, Finding, Group, Guard, Host, Identity, Phrase, Target, Trash,
+    TrashError, TrashRef,
 };
 use tete_platform::host::SystemHost;
 
@@ -142,7 +143,7 @@ impl FakeTrash {
 }
 
 impl Trash for FakeTrash {
-    fn recycle(&self, path: &Path) -> Result<TrashRef, TrashError> {
+    fn recycle(&self, path: &Path, expected: &ExpectedItem) -> Result<TrashRef, TrashError> {
         let mood = self.mood.lock().unwrap().clone();
         let mut log = self.log.lock().unwrap();
         let item = TrashRef(log.len().to_string());
@@ -150,6 +151,12 @@ impl Trash for FakeTrash {
             Mood::Refuses(error) => return Err(error.clone()),
             Mood::Pretends => return Ok(item),
             _ => {}
+        }
+        if SystemHost.identity(path) != Some(expected.identity) {
+            return Err(TrashError::Changed);
+        }
+        if measure(path)? != (expected.bytes, expected.files) {
+            return Err(TrashError::Changed);
         }
         if let Err(error) = fs::rename(literal(path), self.place(&item)) {
             return Err(TrashError::Other(error.to_string()));
@@ -187,9 +194,49 @@ impl Trash for FakeTrash {
     fn holds(&self, item: &TrashRef) -> Option<bool> {
         Some(self.place(item).exists())
     }
+    fn holds_identity(&self, item: &TrashRef, expected: Identity) -> Option<bool> {
+        if !self.holds(item)? {
+            return Some(false);
+        }
+        Some(SystemHost.identity(&self.place(item))? == expected)
+    }
     fn room(&self, _path: &Path) -> Option<u64> {
         *self.room.lock().unwrap()
     }
+}
+
+fn measure(top: &Path) -> Result<(u64, u64), TrashError> {
+    if SystemHost.detour(top) != Some(false) {
+        return Err(TrashError::Changed);
+    }
+    let found = fs::symlink_metadata(literal(top)).map_err(|_| TrashError::Changed)?;
+    if found.is_file() {
+        return Ok((found.len(), 1));
+    }
+    if !found.is_dir() {
+        return Err(TrashError::Changed);
+    }
+    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut folders = vec![top.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(literal(&folder)).map_err(|_| TrashError::Changed)? {
+            let entry = entry.map_err(|_| TrashError::Changed)?;
+            let path = folder.join(entry.file_name());
+            if SystemHost.detour(&path) != Some(false) {
+                return Err(TrashError::Changed);
+            }
+            let found = fs::symlink_metadata(literal(&path)).map_err(|_| TrashError::Changed)?;
+            if found.is_dir() {
+                folders.push(path);
+            } else if found.is_file() {
+                bytes = bytes.saturating_add(found.len());
+                files = files.saturating_add(1);
+            } else {
+                return Err(TrashError::Changed);
+            }
+        }
+    }
+    Ok((bytes, files))
 }
 
 pub struct World {

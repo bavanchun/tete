@@ -77,6 +77,15 @@ pub trait Host: Send + Sync {
     fn detour(&self, path: &Path) -> Option<bool>;
 }
 
+/// What the trash checks right before recycling, so a swapped or changed
+/// target is left alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpectedItem {
+    pub identity: Identity,
+    pub bytes: u64,
+    pub files: u64,
+}
+
 /// Where something in the Recycle Bin can be found again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrashRef(pub String);
@@ -92,6 +101,8 @@ pub enum TrashError {
     Missing,
     /// Something else already sits at the original place.
     Occupied,
+    /// Replaced or changed before the move started; nothing was moved.
+    Changed,
     Unsupported,
     Other(String),
 }
@@ -104,6 +115,7 @@ impl fmt::Display for TrashError {
             Self::Refused => f.write_str("refused by the Recycle Bin"),
             Self::Missing => f.write_str("missing"),
             Self::Occupied => f.write_str("the original place is taken"),
+            Self::Changed => f.write_str("changed before it could be moved"),
             Self::Unsupported => f.write_str("not supported on this system"),
             Self::Other(why) => f.write_str(why),
         }
@@ -114,12 +126,14 @@ impl std::error::Error for TrashError {}
 
 /// The Recycle Bin. An implementation must never fall back to deleting.
 pub trait Trash: Send + Sync {
-    fn recycle(&self, path: &Path) -> Result<TrashRef, TrashError>;
+    fn recycle(&self, path: &Path, expected: &ExpectedItem) -> Result<TrashRef, TrashError>;
     /// Puts it back, and refuses if anything exists at `original`.
     fn restore(&self, item: &TrashRef, original: &Path) -> Result<(), TrashError>;
     /// Deletes this one item from the bin for good.
     fn purge(&self, item: &TrashRef) -> Result<(), TrashError>;
     fn holds(&self, item: &TrashRef) -> Option<bool>;
+    /// Does the bin still hold an item with this identity?
+    fn holds_identity(&self, item: &TrashRef, expected: Identity) -> Option<bool>;
     /// Bytes the bin of this path's drive still accepts.
     fn room(&self, path: &Path) -> Option<u64>;
 }

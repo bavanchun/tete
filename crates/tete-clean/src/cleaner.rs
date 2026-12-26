@@ -159,6 +159,9 @@ impl<'a> Run<'a> {
                 self.note(Event::Trashed { item, trash_ref: place.0 });
                 Ok(checked.bytes())
             }
+            // Refused before calling the shell, so nothing was moved even if
+            // the original identity is no longer at `target.path`.
+            Err(TrashError::Changed) => Err(self.stays(item, KeptReason::Changed)),
             Err(error) if self.is_still_there(target) => Err(self.stays(item, refusal(&error))),
             // Neither here nor there. The item stays without a result in the
             // journal, so that the next start looks into it.
@@ -223,7 +226,8 @@ impl<'a> Run<'a> {
     }
 
     fn has_arrived(&self, target: &Target, place: &TrashRef) -> bool {
-        self.cleaner.trash.holds(place) == Some(true) && !self.is_still_there(target)
+        self.cleaner.trash.holds_identity(place, target.identity) == Some(true)
+            && !self.is_still_there(target)
     }
 
     fn is_still_there(&self, target: &Target) -> bool {
@@ -233,7 +237,7 @@ impl<'a> Run<'a> {
 
 /// The only call of `Trash::recycle`. It cannot be reached around the gates.
 fn move_to_trash(trash: &dyn Trash, target: Cleared<'_>) -> Result<TrashRef, TrashError> {
-    trash.recycle(target.path())
+    trash.recycle(target.path(), target.expected())
 }
 
 pub(crate) fn refusal(error: &TrashError) -> KeptReason {
@@ -243,6 +247,7 @@ pub(crate) fn refusal(error: &TrashError) -> KeptReason {
         TrashError::Refused | TrashError::Unsupported => KeptReason::TrashRefused,
         TrashError::Missing => KeptReason::Missing,
         TrashError::Occupied => KeptReason::Occupied,
+        TrashError::Changed => KeptReason::Changed,
         TrashError::Other(_) => KeptReason::Unknown,
     }
 }

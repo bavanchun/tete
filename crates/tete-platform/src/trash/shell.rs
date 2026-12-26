@@ -20,25 +20,40 @@ use windows::core::{Error, HRESULT, PCWSTR};
 use crate::host::windows::com::in_apartment;
 use crate::host::windows::files::wide;
 
-/// Moves `path` into the bin and returns where it is now.
+/// Moves `path` into the bin and returns where it is now. Runs `verify` on the
+/// apartment thread after binding the shell items, right before `RecycleItem`.
 ///
 /// `RecycleItem` either recycles or fails and leaves the item where it was.
 /// It never deletes and never asks.
-pub fn recycle(path: &Path) -> Result<PathBuf, TrashError> {
-    in_apartment(|| transfer(path).map_err(|error| reason(&error)))
-        .unwrap_or_else(|| Err(TrashError::Other("the shell is not available".to_owned())))
+pub fn recycle(
+    path: &Path,
+    verify: impl FnOnce() -> Result<(), TrashError> + Send,
+) -> Result<PathBuf, TrashError> {
+    in_apartment(|| {
+        let wide_path = wide(path);
+        let (item, source, bin) = prepare(&wide_path).map_err(|error| reason(&error))?;
+        verify()?;
+        commit(&item, &source, &bin).map_err(|error| reason(&error))
+    })
+    .unwrap_or_else(|| Err(TrashError::Other("the shell is not available".to_owned())))
 }
 
-fn transfer(path: &Path) -> windows::core::Result<PathBuf> {
-    let path = wide(path);
-    // SAFETY: COM is initialised on this thread by `in_apartment`, the path is
-    // null-terminated and outlives the calls, and the returned text is copied
-    // before it is freed exactly once.
+fn prepare(path: &[u16]) -> windows::core::Result<(IShellItem, ITransferSource, IShellItem)> {
+    // SAFETY: COM is initialised on this thread by `in_apartment`, and `path`
+    // is null-terminated and outlives `SHCreateItemFromParsingName`.
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None)?;
         let source: ITransferSource = item.GetParent()?.BindToHandler(None, &BHID_Transfer)?;
         let bin: IShellItem = SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
-        let moved = source.RecycleItem(&item, &bin, TSF_NORMAL.0 as u32)?;
+        Ok((item, source, bin))
+    }
+}
+
+fn commit(item: &IShellItem, source: &ITransferSource, bin: &IShellItem) -> windows::core::Result<PathBuf> {
+    // SAFETY: all shell items belong to this thread's apartment and stay alive
+    // for the call; the returned text is copied before it is freed exactly once.
+    unsafe {
+        let moved = source.RecycleItem(item, bin, TSF_NORMAL.0 as u32)?;
         let name = moved.GetDisplayName(SIGDN_FILESYSPATH)?;
         let place = name.to_string();
         CoTaskMemFree(Some(name.as_ptr().cast()));

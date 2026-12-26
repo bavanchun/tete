@@ -12,7 +12,7 @@ use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use tete_core::{Host, Trash, TrashError, TrashRef};
+use tete_core::{ExpectedItem, Host, Identity, Trash, TrashError, TrashRef};
 use tete_platform::host::SystemHost;
 use tete_platform::trash::SystemTrash;
 
@@ -57,11 +57,40 @@ fn listing() -> BTreeSet<PathBuf> {
     found
 }
 
+fn expected(path: &Path) -> ExpectedItem {
+    let identity = SystemHost.identity(path).unwrap();
+    let (bytes, files) = measure(path);
+    ExpectedItem { identity, bytes, files }
+}
+
+fn measure(top: &Path) -> (u64, u64) {
+    let found = fs::symlink_metadata(top).unwrap();
+    if found.is_file() {
+        return (found.len(), 1);
+    }
+    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut folders = vec![top.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let found = fs::symlink_metadata(entry.path()).unwrap();
+            if found.is_dir() {
+                folders.push(entry.path());
+            } else if found.is_file() {
+                bytes += found.len();
+                files += 1;
+            }
+        }
+    }
+    (bytes, files)
+}
+
 fn there_and_back(path: &Path, check: impl Fn()) {
     let room = SystemTrash.room(path).unwrap();
-    let identity = SystemHost.identity(path).unwrap();
+    let wanted = expected(path);
+    let identity = wanted.identity;
 
-    let item = SystemTrash.recycle(path).unwrap();
+    let item = SystemTrash.recycle(path, &wanted).unwrap();
     assert!(!path.exists());
     assert_eq!(SystemTrash.holds(&item), Some(true));
     assert_eq!(SystemTrash.find(path, identity), Ok(Some(item.clone())));
@@ -74,7 +103,7 @@ fn there_and_back(path: &Path, check: impl Fn()) {
     assert_eq!(SystemTrash.find(path, identity), Ok(None));
     assert_eq!(SystemTrash.restore(&item, path), Err(TrashError::Missing));
 
-    let item = SystemTrash.recycle(path).unwrap();
+    let item = SystemTrash.recycle(path, &wanted).unwrap();
     SystemTrash.purge(&item).unwrap();
     assert!(!path.exists());
     assert_eq!(SystemTrash.holds(&item), Some(false));
@@ -121,17 +150,20 @@ fn only_our_own_items_come_and_go() {
 
 fn refusals(scratch: &Scratch) {
     let missing = scratch.0.join("missing");
-    assert_eq!(SystemTrash.recycle(&missing), Err(TrashError::Missing));
+    let dummy = ExpectedItem { identity: Identity { volume: 0, file: 0 }, bytes: 0, files: 0 };
+    assert_eq!(SystemTrash.recycle(&missing, &dummy), Err(TrashError::Missing));
 
     let held = scratch.file("held.txt", "held");
     let handle = fs::OpenOptions::new().read(true).share_mode(1).open(&held).unwrap();
-    assert_eq!(SystemTrash.recycle(&held), Err(TrashError::InUse));
+    assert_eq!(SystemTrash.recycle(&held, &expected(&held)), Err(TrashError::InUse));
     drop(handle);
     assert!(held.exists());
 
     let dotted = PathBuf::from(format!(r"\\?\{}\dot.", scratch.0.display()));
     fs::write(&dotted, "dot").unwrap();
-    assert!(SystemTrash.recycle(&scratch.0.join("dot.")).is_err());
+    let dotted_id = SystemHost.identity(&dotted).unwrap();
+    let dotted_expected = ExpectedItem { identity: dotted_id, bytes: 3, files: 1 };
+    assert!(SystemTrash.recycle(&scratch.0.join("dot."), &dotted_expected).is_err());
     assert_eq!(fs::read_to_string(&dotted).unwrap(), "dot");
     fs::remove_file(&dotted).unwrap();
 
@@ -140,7 +172,7 @@ fn refusals(scratch: &Scratch) {
     let huge = scratch.file("huge.bin", "");
     let grown = fs::OpenOptions::new().write(true).open(&huge).and_then(|file| file.set_len(room + 1));
     if grown.is_ok() {
-        assert_eq!(SystemTrash.recycle(&huge), Err(TrashError::Refused));
+        assert_eq!(SystemTrash.recycle(&huge, &expected(&huge)), Err(TrashError::Refused));
         assert!(huge.exists());
     }
     fs::remove_file(&huge).unwrap();
@@ -148,7 +180,7 @@ fn refusals(scratch: &Scratch) {
 
 fn restoring_never_overwrites(scratch: &Scratch) {
     let file = scratch.file(r"gone\taken.txt", "old");
-    let item = SystemTrash.recycle(&file).unwrap();
+    let item = SystemTrash.recycle(&file, &expected(&file)).unwrap();
 
     scratch.file(r"gone\taken.txt", "new");
     let refused = SystemTrash.restore(&item, &file);
@@ -168,7 +200,7 @@ fn restoring_never_overwrites(scratch: &Scratch) {
 
 fn a_forged_address_reaches_nothing(scratch: &Scratch) {
     let file = scratch.file("mine.txt", "mine");
-    let item = SystemTrash.recycle(&file).unwrap();
+    let item = SystemTrash.recycle(&file, &expected(&file)).unwrap();
     let parts: Vec<&str> = item.0.split('|').collect();
     let [volume, id, place, original] = parts[..] else {
         panic!("{item:?}");

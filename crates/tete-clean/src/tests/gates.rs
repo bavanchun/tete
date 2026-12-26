@@ -3,14 +3,17 @@
 
 use std::fs::{self, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use tete_core::{Action, Finding, Group, Identity};
+use tete_core::host::{Folders, InstalledApp, Launch, Process};
+use tete_core::{Action, Drive, Finding, Group, Host, Identity};
 
-use super::world::{Denied, OWNER, World, age, junction, process, set_times};
-use crate::KeptReason;
+use super::world::{Denied, FakeHost, OWNER, World, age, junction, process, set_times};
 use crate::plain::literal;
+use crate::{Cleaner, KeptReason};
 
 /// A world with one folder that may go, and the finding for it.
 fn good(name: &str) -> (World, PathBuf, Finding) {
@@ -463,4 +466,86 @@ fn an_identity_from_another_drive_does_not_match() {
     let Identity { volume, file } = finding.targets[0].identity;
     finding.targets[0].identity = Identity { volume: volume + 1, file };
     world.refuses(&finding, KeptReason::Replaced);
+}
+
+type InUseHook = Box<dyn FnOnce() + Send>;
+
+struct OnFirstInUse {
+    inner: Arc<FakeHost>,
+    hook: Mutex<Option<InUseHook>>,
+}
+
+impl Host for OnFirstInUse {
+    fn folders(&self) -> Folders {
+        self.inner.folders()
+    }
+    fn drives(&self) -> Vec<Drive> {
+        self.inner.drives()
+    }
+    fn processes(&self) -> Option<Vec<Process>> {
+        self.inner.processes()
+    }
+    fn installed(&self) -> Option<Vec<InstalledApp>> {
+        self.inner.installed()
+    }
+    fn references(&self) -> Option<Vec<PathBuf>> {
+        self.inner.references()
+    }
+    fn launches(&self) -> Option<Vec<Launch>> {
+        self.inner.launches()
+    }
+    fn installer_busy(&self) -> Option<bool> {
+        self.inner.installer_busy()
+    }
+    fn identity(&self, path: &Path) -> Option<Identity> {
+        self.inner.identity(path)
+    }
+    fn in_use(&self, file: &Path) -> Option<bool> {
+        let hook = self.hook.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        self.inner.in_use(file)
+    }
+    fn detour(&self, path: &Path) -> Option<bool> {
+        self.inner.detour(path)
+    }
+}
+
+fn check_last_moment_with_default_memory(
+    name: &str,
+    expected: KeptReason,
+    change: impl FnOnce(&FakeHost, &Path) + Send + 'static,
+) {
+    let world = World::new(name);
+    let file = world.file("a.tmp");
+    let finding = world.finding(&[&file]);
+    let target = world.host.clone();
+    let changed = file.clone();
+    let host = Arc::new(OnFirstInUse {
+        inner: world.host.clone(),
+        hook: Mutex::new(Some(Box::new(move || change(&target, &changed)))),
+    });
+    let cleaner = Cleaner::new(host, world.trash.clone(), world.journal());
+    let report = cleaner.recycle(&[finding], &AtomicBool::new(false), &mut |_| {});
+    assert_eq!(report.items(), 0, "{name}");
+    assert_eq!(report.outcomes[0].kept.first().map(|k| k.reason), Some(expected), "{name}");
+    assert!(file.exists(), "{name}");
+}
+
+#[test]
+fn owner_and_installer_at_the_last_moment_stop_with_default_memory() {
+    check_last_moment_with_default_memory("mem-owner", KeptReason::OwnerOpen(OWNER), |host, _| {
+        host.set().processes = Some(vec![process(OWNER, None)]);
+    });
+    check_last_moment_with_default_memory("mem-installer", KeptReason::InstallerBusy, |host, _| {
+        host.set().installer_busy = Some(true);
+    });
+}
+
+#[test]
+fn reference_at_the_last_moment_stops_with_default_memory() {
+    check_last_moment_with_default_memory("mem-reference", KeptReason::Referenced, |host, file| {
+        host.set().references = Some(vec![file.to_path_buf()]);
+    });
 }

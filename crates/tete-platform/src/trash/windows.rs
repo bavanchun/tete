@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use tete_core::{Identity, TrashError, TrashRef};
+use tete_core::{ExpectedItem, Identity, TrashError, TrashRef};
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_SHARING_VIOLATION,
 };
@@ -17,7 +17,7 @@ use crate::host::windows::files::{detour, identity, is_error, real, same, verbat
 
 pub use super::bin::room;
 
-pub fn recycle(path: &Path) -> Result<TrashRef, TrashError> {
+pub fn recycle(path: &Path, expected: &ExpectedItem) -> Result<TrashRef, TrashError> {
     let literal = verbatim(path).ok_or(TrashError::Refused)?;
     if !exists(&literal)? {
         return Err(TrashError::Missing);
@@ -26,20 +26,44 @@ pub fn recycle(path: &Path) -> Result<TrashRef, TrashError> {
     if !leads_nowhere_else(path) {
         return Err(other("the path leads somewhere else"));
     }
-    let before = identity(path).ok_or(TrashError::Denied)?;
-    let size = size(&literal).map_err(|error| reason(&error))?;
+    if identity(path).ok_or(TrashError::Denied)? != expected.identity {
+        return Err(TrashError::Changed);
+    }
     let room = room(path).ok_or_else(|| other("the size of the Recycle Bin is unknown"))?;
-    if room == 0 || size > room {
+    if room == 0 || expected.bytes > room {
         return Err(TrashError::Refused);
     }
 
-    let address = Address { identity: before, item: shell::recycle(path)?, original: path.to_path_buf() };
+    let expected = *expected;
+    let check_path = path.to_path_buf();
+    let check_literal = literal.clone();
+    let moved = shell::recycle(path, move || verify_before(&check_path, &check_literal, &expected))?;
+    // Encode the expected identity, never a freshly read one, so a late swap
+    // inside `RecycleItem` fails `is_there` instead of confirming the wrong file.
+    let address = Address { identity: expected.identity, item: moved, original: path.to_path_buf() };
     // The shell reported success. Believe it only after looking.
     let arrived = is_ours(&address) && is_there(&address) == Some(true);
     if !arrived || exists(&literal)? {
         return Err(other("the item could not be found in the Recycle Bin"));
     }
     address.encode().ok_or_else(|| other("the path cannot be written down"))
+}
+
+fn verify_before(path: &Path, literal: &Path, expected: &ExpectedItem) -> Result<(), TrashError> {
+    if !exists(literal)? {
+        return Err(TrashError::Missing);
+    }
+    if !leads_nowhere_else(path) {
+        return Err(other("the path leads somewhere else"));
+    }
+    if identity(path).ok_or(TrashError::Denied)? != expected.identity {
+        return Err(TrashError::Changed);
+    }
+    let (bytes, files) = measure(literal)?;
+    if bytes != expected.bytes || files != expected.files {
+        return Err(TrashError::Changed);
+    }
+    Ok(())
 }
 
 pub fn restore(item: &TrashRef, original: &Path) -> Result<(), TrashError> {
@@ -91,6 +115,14 @@ pub fn holds(item: &TrashRef) -> Option<bool> {
         return None;
     }
     is_there(&address)
+}
+
+pub fn holds_identity(item: &TrashRef, expected: Identity) -> Option<bool> {
+    let address = Address::decode(item)?;
+    if address.identity != expected {
+        return Some(false);
+    }
+    holds(item)
 }
 
 pub fn find(original: &Path, wanted: Identity) -> Result<Option<TrashRef>, TrashError> {
@@ -166,26 +198,39 @@ fn exists(literal: &Path) -> Result<bool, TrashError> {
     }
 }
 
-/// Bytes of everything inside, without following links.
-fn size(literal: &Path) -> io::Result<u64> {
-    let found = fs::symlink_metadata(literal)?;
-    if !found.is_dir() {
-        return Ok(found.len());
+/// Bytes and file count of everything inside, refusing links and cloud entries.
+fn measure(literal: &Path) -> Result<(u64, u64), TrashError> {
+    if detour(literal) != Some(false) {
+        return Err(other("the path leads somewhere else"));
     }
-    let mut total = 0;
+    let found = fs::symlink_metadata(literal).map_err(|error| reason(&error))?;
+    if found.is_file() {
+        return Ok((found.len(), 1));
+    }
+    if !found.is_dir() {
+        return Err(other("the path leads somewhere else"));
+    }
+    let (mut bytes, mut files) = (0u64, 0u64);
     let mut folders = vec![literal.to_path_buf()];
     while let Some(folder) = folders.pop() {
-        for entry in folder.read_dir()? {
-            let entry = entry?;
-            let found = entry.metadata()?;
+        for entry in folder.read_dir().map_err(|error| reason(&error))? {
+            let entry = entry.map_err(|error| reason(&error))?;
+            let path = entry.path();
+            if detour(&path) != Some(false) {
+                return Err(other("an entry inside leads somewhere else"));
+            }
+            let found = fs::symlink_metadata(&path).map_err(|error| reason(&error))?;
             if found.is_dir() {
-                folders.push(entry.path());
+                folders.push(path);
+            } else if found.is_file() {
+                bytes = bytes.saturating_add(found.len());
+                files = files.saturating_add(1);
             } else {
-                total += found.len();
+                return Err(other("an entry inside leads somewhere else"));
             }
         }
     }
-    Ok(total)
+    Ok((bytes, files))
 }
 
 /// Is `path`, or the deepest folder above it that exists, really where the
@@ -221,4 +266,65 @@ fn reason(error: &io::Error) -> TrashError {
 
 fn other(why: &str) -> TrashError {
     TrashError::Other(why.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Self {
+            static COUNT: AtomicU32 = AtomicU32::new(0);
+            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+            let pid = std::process::id();
+            let base = real(&std::env::temp_dir()).unwrap();
+            let path = base.join(format!("tete-trash-{name}-{pid}-{n}"));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn verify_before_refuses_replaced_file_and_mutated_folder() {
+        let temp = Temp::new("verify");
+        let file = temp.0.join("a.tmp");
+        fs::write(&file, "0123456789").unwrap();
+        let id = identity(&file).unwrap();
+        let literal = verbatim(&file).unwrap();
+        let expected = ExpectedItem { identity: id, bytes: 10, files: 1 };
+        assert_eq!(verify_before(&file, &literal, &expected), Ok(()));
+
+        let other = temp.0.join("b.tmp");
+        fs::write(&other, "0123456789").unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::rename(&other, &file).unwrap();
+        assert_eq!(verify_before(&file, &literal, &expected), Err(TrashError::Changed));
+
+        let folder = temp.0.join("dir");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.tmp"), "0123456789").unwrap();
+        let dir_id = identity(&folder).unwrap();
+        let dir_lit = verbatim(&folder).unwrap();
+        let dir_expected = ExpectedItem { identity: dir_id, bytes: 10, files: 1 };
+        assert_eq!(verify_before(&folder, &dir_lit, &dir_expected), Ok(()));
+
+        fs::write(folder.join("late.txt"), "").unwrap();
+        assert_eq!(verify_before(&folder, &dir_lit, &dir_expected), Err(TrashError::Changed));
+    }
+
+    #[test]
+    fn holds_identity_rejects_mismatched_identity_without_reading_bin() {
+        let item = TrashRef(r"1|2|C:\$Recycle.Bin\S-1-5-21-1\$RABC.txt|C:\a.txt".to_owned());
+        assert_eq!(holds_identity(&item, Identity { volume: 1, file: 3 }), Some(false));
+    }
 }

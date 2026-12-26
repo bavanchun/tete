@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use tete_core::{Identity, Trash, TrashError, TrashRef};
+use tete_core::{ExpectedItem, Identity, Trash, TrashError, TrashRef};
 
 #[cfg(any(windows, test))]
 mod address;
@@ -44,8 +44,8 @@ impl SystemTrash {
 }
 
 impl Trash for SystemTrash {
-    fn recycle(&self, path: &Path) -> Result<TrashRef, TrashError> {
-        system::recycle(path)
+    fn recycle(&self, path: &Path, expected: &ExpectedItem) -> Result<TrashRef, TrashError> {
+        system::recycle(path, expected)
     }
 
     fn restore(&self, item: &TrashRef, original: &Path) -> Result<(), TrashError> {
@@ -58,6 +58,10 @@ impl Trash for SystemTrash {
 
     fn holds(&self, item: &TrashRef) -> Option<bool> {
         system::holds(item)
+    }
+
+    fn holds_identity(&self, item: &TrashRef, expected: Identity) -> Option<bool> {
+        system::holds_identity(item, expected)
     }
 
     /// Zero if the bin of that drive is switched off.

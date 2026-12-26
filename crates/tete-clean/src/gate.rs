@@ -9,7 +9,7 @@ use std::path::{Component, Path};
 use std::time::{Duration, SystemTime};
 
 use tete_core::host::Process;
-use tete_core::{Action, Finding, Guard, Host, Target, Trash};
+use tete_core::{Action, ExpectedItem, Finding, Guard, Host, Target, Trash};
 
 use crate::place::{Place, fold};
 use crate::plain::{is_plain, is_too_long, literal};
@@ -55,6 +55,7 @@ impl Checked<'_> {
 /// target can be moved.
 pub struct Cleared<'a> {
     target: &'a Target,
+    expected: ExpectedItem,
     /// Keeps the folders above from being swapped until the move is over.
     _held: Vec<File>,
 }
@@ -62,6 +63,10 @@ pub struct Cleared<'a> {
 impl Cleared<'_> {
     pub fn path(&self) -> &Path {
         &self.target.path
+    }
+
+    pub fn expected(&self) -> &ExpectedItem {
+        &self.expected
     }
 }
 
@@ -102,12 +107,18 @@ impl<'a> Gates<'a> {
         let target = checked.target;
         let held = hold_folders_above(target)?;
         self.is_not_protected(target)?;
+        // Never reuse cached system answers for the final look.
+        self.processes.clear();
+        self.installer.clear();
+        self.references.clear();
         let tree = self.inspect(checked.guard, target)?;
         if tree != checked.tree {
             return Err(KeptReason::Changed);
         }
         self.fits(&target.path, needed)?;
-        Ok(Cleared { target, _held: held })
+        let expected =
+            ExpectedItem { identity: target.identity, bytes: checked.bytes(), files: checked.files() };
+        Ok(Cleared { target, expected, _held: held })
     }
 
     /// Does the bin of this drive take `needed` bytes?

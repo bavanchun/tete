@@ -1,13 +1,16 @@
 //! Whole runs: order, progress, room, stopping, and bins that misbehave.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use tete_core::{RecordKind, RecordState, TrashError};
+use tete_core::{ExpectedItem, Host, Identity, RecordKind, RecordState, Trash, TrashError, TrashRef};
+use tete_platform::host::SystemHost;
 
-use super::world::{Mood, OWNER, World, process};
-use crate::{KeptReason, Progress};
+use super::world::{FakeTrash, Mood, OWNER, World, process};
+use crate::{Cleaner, KeptReason, Progress};
 
 #[test]
 fn a_run_tells_what_it_does_and_writes_it_down() {
@@ -174,4 +177,196 @@ fn what_the_gates_refuse_never_reaches_the_journal() {
     world.refuses(&finding, KeptReason::OutsideRoot);
     let journal = world.scratch.path().join(r"journal\journal.jsonl");
     assert_eq!(fs::read_to_string(journal).unwrap(), "");
+}
+
+#[test]
+fn an_owner_that_opens_in_the_middle_stops_the_rest_with_default_memory() {
+    let world = World::new("middle-mem");
+    let (a, b) = (world.file("a.tmp"), world.file("b.tmp"));
+    let finding = world.finding(&[&a, &b]);
+    let cleaner = Cleaner::new(world.host.clone(), world.trash.clone(), world.journal());
+    let report = cleaner.recycle(&[finding], &AtomicBool::new(false), &mut |news| {
+        if matches!(news, Progress::Moved { .. }) {
+            world.host.set().processes = Some(vec![process(OWNER, None)]);
+        }
+    });
+    assert_eq!(report.items(), 1);
+    assert_eq!(report.outcomes[0].kept.first().map(|k| k.reason), Some(KeptReason::OwnerOpen(OWNER)));
+    assert!(!a.exists() && b.exists());
+}
+
+/// Swaps the target right before recycling and records the replacement's
+/// identity in its `TrashRef`. When `bypass_expected` is set, it mimics a
+/// trash that lost a race after its pre-recycle check and still moved the swap.
+struct SwappingTrash {
+    inner: Arc<FakeTrash>,
+    bin: PathBuf,
+    saved: PathBuf,
+    identities: Mutex<HashMap<String, Identity>>,
+    only: Option<PathBuf>,
+    bypass_expected: bool,
+}
+
+impl Trash for SwappingTrash {
+    fn recycle(&self, path: &Path, expected: &ExpectedItem) -> Result<TrashRef, TrashError> {
+        if self.only.as_deref().is_some_and(|only| only != path) {
+            return self.inner.recycle(path, expected);
+        }
+        fs::rename(path, &self.saved).map_err(|error| TrashError::Other(error.to_string()))?;
+        fs::write(path, "new user file").map_err(|error| TrashError::Other(error.to_string()))?;
+        let replaced = SystemHost.identity(path).ok_or_else(|| TrashError::Other("no id".into()))?;
+        let place = if self.bypass_expected {
+            let place = TrashRef("0".to_owned());
+            let dest = self.bin.join(&place.0);
+            fs::rename(path, dest).map_err(|error| TrashError::Other(error.to_string()))?;
+            place
+        } else {
+            self.inner.recycle(path, expected)?
+        };
+        self.identities.lock().unwrap().insert(place.0.clone(), replaced);
+        Ok(place)
+    }
+    fn restore(&self, item: &TrashRef, original: &Path) -> Result<(), TrashError> {
+        self.inner.restore(item, original)
+    }
+    fn purge(&self, item: &TrashRef) -> Result<(), TrashError> {
+        self.inner.purge(item)
+    }
+    fn holds(&self, item: &TrashRef) -> Option<bool> {
+        if self.inner.holds(item) != Some(true) {
+            return Some(false);
+        }
+        let Some(expected) = self.identities.lock().unwrap().get(&item.0).copied() else {
+            return self.inner.holds(item);
+        };
+        Some(SystemHost.identity(&self.bin.join(&item.0)) == Some(expected))
+    }
+    fn holds_identity(&self, item: &TrashRef, expected: Identity) -> Option<bool> {
+        if !self.holds(item)? {
+            return Some(false);
+        }
+        let Some(recorded) = self.identities.lock().unwrap().get(&item.0).copied() else {
+            return self.inner.holds_identity(item, expected);
+        };
+        Some(recorded == expected && SystemHost.identity(&self.bin.join(&item.0))? == recorded)
+    }
+    fn room(&self, path: &Path) -> Option<u64> {
+        self.inner.room(path)
+    }
+}
+
+#[test]
+fn a_replaced_target_is_not_accepted_as_trashed() {
+    let world = World::new("swapped-recycle");
+    let file = world.file("a.tmp");
+    let finding = world.finding(&[&file]);
+    let trash = Arc::new(SwappingTrash {
+        inner: world.trash.clone(),
+        bin: world.scratch.path().join("bin"),
+        saved: world.scratch.path().join("saved-original"),
+        identities: Mutex::new(HashMap::new()),
+        only: None,
+        bypass_expected: false,
+    });
+    let journal = world.journal();
+    let cleaner = Cleaner::new(world.host.clone(), trash, journal.clone());
+    let report = cleaner.recycle(&[finding], &AtomicBool::new(false), &mut |_| {});
+    assert_eq!(report.items(), 0);
+    assert_eq!(report.record, None);
+    assert_eq!(report.outcomes[0].kept[0].reason, KeptReason::Changed);
+    assert!(journal.unsettled().is_empty());
+    assert_eq!(fs::read_to_string(&file).ok().as_deref(), Some("new user file"));
+}
+
+#[test]
+fn a_replaced_target_does_not_halt_the_next_target() {
+    let world = World::new("swapped-continues");
+    let (a, b) = (world.file("a.tmp"), world.file("b.tmp"));
+    let finding = world.finding(&[&a, &b]);
+    let trash = Arc::new(SwappingTrash {
+        inner: world.trash.clone(),
+        bin: world.scratch.path().join("bin"),
+        saved: world.scratch.path().join("saved-original"),
+        identities: Mutex::new(HashMap::new()),
+        only: Some(a.clone()),
+        bypass_expected: false,
+    });
+    let journal = world.journal();
+    let cleaner = Cleaner::new(world.host.clone(), trash, journal.clone());
+    let report = cleaner.recycle(&[finding], &AtomicBool::new(false), &mut |_| {});
+    assert_eq!(report.items(), 1);
+    assert!(report.record.is_some());
+    assert_eq!(report.outcomes[0].kept.len(), 1);
+    assert_eq!(report.outcomes[0].kept[0].reason, KeptReason::Changed);
+    assert!(journal.unsettled().is_empty());
+    assert_eq!(fs::read_to_string(&a).ok().as_deref(), Some("new user file"));
+    assert!(!b.exists());
+}
+
+#[test]
+fn a_trash_returning_another_identity_is_unconfirmed() {
+    let world = World::new("wrong-id-recycle");
+    let (a, b) = (world.file("a.tmp"), world.file("b.tmp"));
+    let finding = world.finding(&[&a, &b]);
+    let trash = Arc::new(SwappingTrash {
+        inner: world.trash.clone(),
+        bin: world.scratch.path().join("bin"),
+        saved: world.scratch.path().join("saved-original"),
+        identities: Mutex::new(HashMap::new()),
+        only: None,
+        bypass_expected: true,
+    });
+    let journal = world.journal();
+    let cleaner = Cleaner::new(world.host.clone(), trash, journal.clone());
+    let report = cleaner.recycle(&[finding], &AtomicBool::new(false), &mut |_| {});
+    let reasons: Vec<_> = report.outcomes[0].kept.iter().map(|k| k.reason).collect();
+    assert_eq!(report.items(), 0);
+    assert_eq!(report.record, None);
+    assert_eq!(reasons, [KeptReason::Unconfirmed, KeptReason::Halted]);
+    assert_eq!(journal.unsettled().len(), 1);
+    assert!(b.exists());
+}
+
+/// Simulates another process adding a user file inside a directory target
+/// between `Gates::clear` and `RecycleItem`.
+struct MutatingTrash {
+    inner: Arc<FakeTrash>,
+    add: PathBuf,
+}
+
+impl Trash for MutatingTrash {
+    fn recycle(&self, path: &Path, expected: &ExpectedItem) -> Result<TrashRef, TrashError> {
+        fs::write(&self.add, "late user file").map_err(|error| TrashError::Other(error.to_string()))?;
+        self.inner.recycle(path, expected)
+    }
+    fn restore(&self, item: &TrashRef, original: &Path) -> Result<(), TrashError> {
+        self.inner.restore(item, original)
+    }
+    fn purge(&self, item: &TrashRef) -> Result<(), TrashError> {
+        self.inner.purge(item)
+    }
+    fn holds(&self, item: &TrashRef) -> Option<bool> {
+        self.inner.holds(item)
+    }
+    fn holds_identity(&self, item: &TrashRef, expected: Identity) -> Option<bool> {
+        self.inner.holds_identity(item, expected)
+    }
+    fn room(&self, path: &Path) -> Option<u64> {
+        self.inner.room(path)
+    }
+}
+
+#[test]
+fn a_file_added_inside_a_folder_before_recycle_is_not_taken() {
+    let world = World::new("late-child");
+    world.file(r"junk\a.tmp");
+    let folder = world.root.join("junk");
+    let finding = world.finding(&[&folder]);
+    let late = folder.join("late.txt");
+    let trash = Arc::new(MutatingTrash { inner: world.trash.clone(), add: late.clone() });
+    let cleaner = Cleaner::new(world.host.clone(), trash, world.journal());
+    let report = cleaner.recycle(&[finding], &AtomicBool::new(false), &mut |_| {});
+    assert_eq!(report.items(), 0);
+    assert_eq!(report.record, None);
+    assert!(late.exists());
 }

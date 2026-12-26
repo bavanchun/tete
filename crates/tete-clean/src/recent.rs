@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 /// How old such an answer may be. Reading all references takes a quarter of a
 /// second, and a run may have hundreds of targets. An answer from the scan is
 /// never used, and what concerns the target itself is always asked anew.
+/// The final look before a move asks all of them anew.
 pub const LIMIT: Duration = Duration::from_secs(1);
 
 /// The last answer, asked again once it is older than the limit.
@@ -33,6 +34,11 @@ impl<T> Recent<T> {
         *last = Some((at, Rc::clone(&answer)));
         answer
     }
+
+    /// Forgets the last answer so the next call asks the system anew.
+    pub fn clear(&self) {
+        *self.last.borrow_mut() = None;
+    }
 }
 
 #[cfg(test)]
@@ -46,6 +52,8 @@ mod tests {
         assert_eq!(*recent.get(|| 2), 1);
         std::thread::sleep(Duration::from_millis(25));
         assert_eq!(*recent.get(|| 3), 3);
+        recent.clear();
+        assert_eq!(*recent.get(|| 4), 4);
         let never = Recent::new(Duration::ZERO);
         assert_eq!((*never.get(|| 1), *never.get(|| 2)), (1, 2));
     }
