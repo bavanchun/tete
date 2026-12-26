@@ -1,0 +1,248 @@
+//! The one way to move something to the Recycle Bin.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tete_core::{Finding, Host, Target, Trash, TrashError, TrashRef};
+
+use crate::gate::{Cleared, Gates};
+use crate::journal::{Event, Journal};
+use crate::recent;
+use crate::report::{Kept, KeptReason, Outcome, Progress, Report};
+
+/// Cleans, undoes and purges, one job at a time.
+pub struct Cleaner {
+    pub(crate) host: Arc<dyn Host>,
+    pub(crate) trash: Arc<dyn Trash>,
+    pub(crate) journal: Arc<Journal>,
+    one_at_a_time: Mutex<()>,
+    /// How old an answer about the whole system may be.
+    limit: Duration,
+}
+
+impl Cleaner {
+    /// Call `settle` once after this, before the first run.
+    pub fn new(host: Arc<dyn Host>, trash: Arc<dyn Trash>, journal: Arc<Journal>) -> Self {
+        Self { host, trash, journal, one_at_a_time: Mutex::new(()), limit: recent::LIMIT }
+    }
+
+    /// Asks the system anew for every single target.
+    #[cfg(test)]
+    pub(crate) fn without_memory(mut self) -> Self {
+        self.limit = Duration::ZERO;
+        self
+    }
+
+    /// Moves the targets of these findings to the Recycle Bin, as far as every
+    /// gate agrees. `stop` is honoured between targets.
+    ///
+    /// Call it only with what the user has confirmed.
+    pub fn recycle(&self, findings: &[Finding], stop: &AtomicBool, emit: &mut dyn FnMut(Progress)) -> Report {
+        let _busy = self.busy();
+        let mut run = Run::new(self, findings, stop);
+        let outcomes: Vec<Outcome> =
+            findings.iter().enumerate().map(|(at, finding)| run.finding(at, finding, emit)).collect();
+        let moved = outcomes.iter().any(|outcome| outcome.items > 0);
+        Report { record: run.record.filter(|_| moved), outcomes }
+    }
+
+    pub(crate) fn busy(&self) -> MutexGuard<'_, ()> {
+        // The lock guards no data, so a panic in another job spoils nothing.
+        self.one_at_a_time.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+struct Run<'a> {
+    cleaner: &'a Cleaner,
+    gates: Gates<'a>,
+    stop: &'a AtomicBool,
+    /// Per finding, whether the names of its targets are acceptable.
+    admitted: Vec<Result<(), KeptReason>>,
+    /// Bytes still to be moved, for each drive.
+    needed: HashMap<u64, u64>,
+    /// Drives whose bin cannot take their share of the run.
+    full: HashSet<u64>,
+    record: Option<u64>,
+    /// Set once nothing more may be done.
+    over: Option<KeptReason>,
+}
+
+impl<'a> Run<'a> {
+    fn new(cleaner: &'a Cleaner, findings: &[Finding], stop: &'a AtomicBool) -> Self {
+        let gates = Gates::new(&*cleaner.host, &*cleaner.trash, cleaner.limit);
+        let admitted: Vec<_> = findings.iter().map(|finding| gates.admit(finding)).collect();
+        let mut run = Self {
+            cleaner,
+            gates,
+            stop,
+            admitted,
+            needed: HashMap::new(),
+            full: HashSet::new(),
+            record: None,
+            over: cleaner.journal.is_read_only().then_some(KeptReason::AnotherInstance),
+        };
+        run.plan_room(findings);
+        run
+    }
+
+    /// The bin has to take the whole run, not just the next target. A half
+    /// that fits is not what the user agreed to.
+    fn plan_room(&mut self, findings: &[Finding]) {
+        let mut on_drive = HashMap::new();
+        let admitted = findings.iter().zip(&self.admitted);
+        for (finding, _) in admitted.filter(|(_, admitted)| admitted.is_ok()) {
+            for target in &finding.targets {
+                let needed = self.needed.entry(target.identity.volume).or_default();
+                *needed = needed.saturating_add(target.bytes);
+                on_drive.entry(target.identity.volume).or_insert(&target.path);
+            }
+        }
+        for (volume, path) in on_drive {
+            let needed = self.needed.get(&volume).copied().unwrap_or(u64::MAX);
+            if self.gates.fits(path, needed) == Err(KeptReason::TrashFull) {
+                self.full.insert(volume);
+            }
+        }
+    }
+
+    fn finding(&mut self, at: usize, finding: &Finding, emit: &mut dyn FnMut(Progress)) -> Outcome {
+        emit(Progress::Started { finding: at });
+        let mut outcome = Outcome { id: finding.id.clone(), ..Outcome::default() };
+        let admitted = self.admitted[at];
+        for target in &finding.targets {
+            match admitted.and_then(|()| self.target(finding, target)) {
+                Ok(bytes) => {
+                    outcome.items += 1;
+                    outcome.bytes += bytes;
+                    emit(Progress::Moved { finding: at, bytes: outcome.bytes });
+                }
+                Err(reason) => outcome.kept.push(Kept { path: target.path.clone(), reason }),
+            }
+        }
+        // A finding without targets has nobody to carry its reason.
+        let reason = admitted.err().or(outcome.kept.first().map(|kept| kept.reason));
+        emit(match reason {
+            Some(reason) => Progress::Kept { finding: at, reason },
+            None => Progress::Done { finding: at },
+        });
+        outcome
+    }
+
+    fn target(&mut self, finding: &Finding, target: &Target) -> Result<u64, KeptReason> {
+        let volume = target.identity.volume;
+        let result = self.attempt(finding, target);
+        // Moved or not, the run no longer has to make room for it.
+        if let Some(needed) = self.needed.get_mut(&volume) {
+            *needed = needed.saturating_sub(target.bytes);
+        }
+        result
+    }
+
+    fn attempt(&mut self, finding: &Finding, target: &Target) -> Result<u64, KeptReason> {
+        self.may_go_on()?;
+        if self.full.contains(&target.identity.volume) {
+            return Err(KeptReason::TrashFull);
+        }
+        let checked = self.gates.check(&finding.guard, target)?;
+        // Reading a large folder takes a while.
+        self.may_go_on()?;
+        let item = self.announce(finding, target, checked.bytes(), checked.files())?;
+        let needed = self.needed.get(&target.identity.volume).copied();
+        let cleared = match self.gates.clear(&checked, needed.unwrap_or(u64::MAX)) {
+            Ok(cleared) => cleared,
+            Err(reason) => return Err(self.stays(item, reason)),
+        };
+        match move_to_trash(&*self.cleaner.trash, cleared) {
+            Ok(place) if self.has_arrived(target, &place) => {
+                self.note(Event::Trashed { item, trash_ref: place.0 });
+                Ok(checked.bytes())
+            }
+            Err(error) if self.is_still_there(target) => Err(self.stays(item, refusal(&error))),
+            // Neither here nor there. The item stays without a result in the
+            // journal, so that the next start looks into it.
+            _ => {
+                self.over = Some(KeptReason::Halted);
+                Err(KeptReason::Unconfirmed)
+            }
+        }
+    }
+
+    fn may_go_on(&self) -> Result<(), KeptReason> {
+        if let Some(reason) = self.over {
+            return Err(reason);
+        }
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(KeptReason::Stopped);
+        }
+        Ok(())
+    }
+
+    /// Writes down what is about to happen. Without that, nothing happens.
+    fn announce(
+        &mut self,
+        finding: &Finding,
+        target: &Target,
+        bytes: u64,
+        files: u64,
+    ) -> Result<u64, KeptReason> {
+        let path = target.path.to_str().ok_or(KeptReason::OddPath)?;
+        let written = self.cleaner.journal.write_numbered(|seq| Event::Intent {
+            record: self.record.unwrap_or(seq),
+            rule: finding.rule.to_owned(),
+            finding: finding.id.clone(),
+            path: path.to_owned(),
+            identity: target.identity.into(),
+            bytes,
+            files,
+        });
+        match written {
+            Ok(seq) => {
+                self.record.get_or_insert(seq);
+                Ok(seq)
+            }
+            Err(_) => {
+                self.over = Some(KeptReason::JournalFailed);
+                Err(KeptReason::JournalFailed)
+            }
+        }
+    }
+
+    fn stays(&mut self, item: u64, reason: KeptReason) -> KeptReason {
+        self.note(Event::Kept { item, reason: reason.code().to_owned() });
+        reason
+    }
+
+    /// If a result cannot be written, the run ends. The next start finds the
+    /// announcement and looks at the disk.
+    fn note(&mut self, event: Event) {
+        if self.cleaner.journal.write(event).is_err() {
+            self.over = Some(KeptReason::JournalFailed);
+        }
+    }
+
+    fn has_arrived(&self, target: &Target, place: &TrashRef) -> bool {
+        self.cleaner.trash.holds(place) == Some(true) && !self.is_still_there(target)
+    }
+
+    fn is_still_there(&self, target: &Target) -> bool {
+        self.cleaner.host.identity(&target.path) == Some(target.identity)
+    }
+}
+
+/// The only call of `Trash::recycle`. It cannot be reached around the gates.
+fn move_to_trash(trash: &dyn Trash, target: Cleared<'_>) -> Result<TrashRef, TrashError> {
+    trash.recycle(target.path())
+}
+
+pub(crate) fn refusal(error: &TrashError) -> KeptReason {
+    match error {
+        TrashError::InUse => KeptReason::InUse,
+        TrashError::Denied => KeptReason::Denied,
+        TrashError::Refused | TrashError::Unsupported => KeptReason::TrashRefused,
+        TrashError::Missing => KeptReason::Missing,
+        TrashError::Occupied => KeptReason::Occupied,
+        TrashError::Other(_) => KeptReason::Unknown,
+    }
+}

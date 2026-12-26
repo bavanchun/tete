@@ -1,0 +1,349 @@
+//! What was changed, written down before and after it happens.
+
+mod line;
+mod state;
+
+use std::fmt;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use chrono::{Local, SecondsFormat};
+use tete_core::{Record, TrashRef};
+
+pub(crate) use line::Event;
+use line::{Line, VERSION};
+use state::State;
+pub(crate) use state::{Item, Stage};
+
+const FILE: &str = "journal.jsonl";
+const LOCK: &str = "journal.lock";
+
+#[derive(Debug)]
+pub enum JournalError {
+    /// Another Tê Tê is running and does the writing.
+    ReadOnly,
+    /// There is no such record, or it can no longer be changed.
+    NoSuchRecord,
+    Io(io::Error),
+}
+
+impl fmt::Display for JournalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReadOnly => f.write_str("the journal belongs to another instance"),
+            Self::NoSuchRecord => f.write_str("no such record"),
+            Self::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for JournalError {}
+
+/// An append-only file. Nothing in it is ever changed or removed.
+///
+/// The first instance holds a lock for as long as this value lives. Any other
+/// one can read, but every attempt to write is refused, and without writing
+/// nothing can be cleaned.
+#[derive(Debug)]
+pub struct Journal {
+    inner: Mutex<Inner>,
+    unreadable: usize,
+}
+
+#[derive(Debug)]
+struct Inner {
+    state: State,
+    writer: Option<Writer>,
+}
+
+#[derive(Debug)]
+struct Writer {
+    file: File,
+    /// The last line has no end, because the power or the disk failed.
+    torn: bool,
+    /// Unlocks when it is closed.
+    _lock: File,
+}
+
+impl Journal {
+    /// Opens the journal in `folder` and creates both if needed.
+    pub fn open(folder: &Path) -> io::Result<Self> {
+        fs::create_dir_all(folder)?;
+        // Lock first, or another instance could still be adding lines.
+        let lock = lock(&folder.join(LOCK))?;
+        let path = folder.join(FILE);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        let (state, unreadable) = replay(&bytes);
+        let writer = match lock {
+            Some(lock) => Some(Writer {
+                file: OpenOptions::new().append(true).create(true).open(&path)?,
+                torn: bytes.last().is_some_and(|last| *last != b'\n'),
+                _lock: lock,
+            }),
+            None => None,
+        };
+        Ok(Self { inner: Mutex::new(Inner { state, writer }), unreadable })
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.lock().writer.is_none()
+    }
+
+    /// Lines that were damaged, or written by a newer version. They are kept
+    /// in the file and otherwise ignored.
+    pub fn unreadable(&self) -> usize {
+        self.unreadable
+    }
+
+    /// Newest first.
+    pub fn records(&self) -> Vec<Record> {
+        self.lock().state.records()
+    }
+
+    pub fn startup(&self, id: &str, name: &str, enabled: bool) -> Result<u64, JournalError> {
+        self.write(Event::Startup { id: id.to_owned(), name: name.to_owned(), enabled })
+    }
+
+    pub fn pinned(&self, name: &str, pinned: bool) -> Result<u64, JournalError> {
+        self.write(Event::Pinned { name: name.to_owned(), pinned })
+    }
+
+    /// For a startup or pinned record that was switched back. What went to
+    /// the bin is undone with `Cleaner::undo`.
+    pub fn mark_undone(&self, record: u64) -> Result<(), JournalError> {
+        self.close(record, Event::Undone { record })
+    }
+
+    /// For a startup or pinned record that can no longer be switched back.
+    pub fn mark_final(&self, record: u64) -> Result<(), JournalError> {
+        self.close(record, Event::Final { record })
+    }
+
+    fn close(&self, record: u64, event: Event) -> Result<(), JournalError> {
+        if !self.lock().state.is_open_switch(record) {
+            return Err(JournalError::NoSuchRecord);
+        }
+        self.write(event).map(|_| ())
+    }
+
+    pub(crate) fn items_of(&self, record: u64) -> Option<Vec<Item>> {
+        self.lock().state.items_of(record)
+    }
+
+    pub(crate) fn unsettled(&self) -> Vec<Item> {
+        self.lock().state.unsettled()
+    }
+
+    pub(crate) fn in_trash(&self) -> Vec<(u64, TrashRef)> {
+        self.lock().state.in_trash()
+    }
+
+    /// Returns only after the line is on the disk. The result is its number.
+    pub(crate) fn write(&self, event: Event) -> Result<u64, JournalError> {
+        self.write_numbered(|_| event)
+    }
+
+    /// For events that need to know the number they will get.
+    pub(crate) fn write_numbered(&self, event: impl FnOnce(u64) -> Event) -> Result<u64, JournalError> {
+        let mut inner = self.lock();
+        let Inner { state, writer } = &mut *inner;
+        let writer = writer.as_mut().ok_or(JournalError::ReadOnly)?;
+        let seq = state.next;
+        // Even if writing fails, part of the line may have reached the disk.
+        state.next += 1;
+        let line = Line {
+            v: VERSION,
+            seq,
+            at: Local::now().to_rfc3339_opts(SecondsFormat::Millis, false),
+            event: event(seq),
+        };
+        writer.append(&line).map_err(JournalError::Io)?;
+        state.apply(&line);
+        Ok(seq)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        // The state only changes after a line is safely written, so a panic
+        // elsewhere cannot leave it half done.
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Writer {
+    fn append(&mut self, line: &Line) -> io::Result<()> {
+        let mut bytes = Vec::new();
+        if self.torn {
+            bytes.push(b'\n');
+        }
+        serde_json::to_writer(&mut bytes, line)?;
+        bytes.push(b'\n');
+        self.torn = true;
+        self.file.write_all(&bytes)?;
+        self.file.sync_data()?;
+        self.torn = false;
+        Ok(())
+    }
+}
+
+/// `None` if another instance has it.
+fn lock(path: &Path) -> io::Result<Option<File>> {
+    let file = OpenOptions::new().write(true).create(true).truncate(false).open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Reads every line that can be read and counts the others.
+fn replay(bytes: &[u8]) -> (State, usize) {
+    let mut state = State::default();
+    let mut unreadable = 0;
+    for line in bytes.split(|byte| *byte == b'\n') {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        let value: Option<serde_json::Value> = serde_json::from_slice(line).ok();
+        // Numbers from lines of a newer version are taken as well.
+        let seq = value.as_ref().and_then(|value| value.get("seq")?.as_u64()).unwrap_or(state.next);
+        state.next = state.next.max(seq.saturating_add(1));
+        let known = value
+            .and_then(|value| serde_json::from_value::<Line>(value).ok())
+            .filter(|line| line.v == VERSION)
+            .and_then(|line| state.apply(&line));
+        if known.is_none() {
+            unreadable += 1;
+        }
+    }
+    (state, unreadable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Scratch;
+    use tete_core::{Identity, RecordKind, RecordState};
+
+    fn intent(record: u64) -> Event {
+        Event::Intent {
+            record,
+            rule: "test".into(),
+            finding: "f".into(),
+            path: "C:\\Đồ án\\a".into(),
+            identity: Identity { volume: 7, file: u128::MAX }.into(),
+            bytes: 10,
+            files: 1,
+        }
+    }
+
+    fn text(scratch: &Scratch) -> String {
+        fs::read_to_string(scratch.path().join(FILE)).unwrap()
+    }
+
+    #[test]
+    fn records_survive_a_restart_newest_first() {
+        let scratch = Scratch::new("journal-restart");
+        let (first, second);
+        {
+            let journal = Journal::open(scratch.path()).unwrap();
+            first = journal.startup("id", "Tên", false).unwrap();
+            second = journal.pinned("App", true).unwrap();
+            journal.mark_undone(first).unwrap();
+            assert!(journal.mark_undone(first).is_err());
+            assert!(journal.mark_final(99).is_err());
+        }
+        let journal = Journal::open(scratch.path()).unwrap();
+        let records = journal.records();
+        assert_eq!(records.len(), 2);
+        assert_eq!((records[0].id, records[1].id), (second, first));
+        assert_eq!(records[0].state, RecordState::Open);
+        assert_eq!(records[1].state, RecordState::Undone);
+        assert_eq!(
+            records[1].kind,
+            RecordKind::Startup { id: "id".into(), name: "Tên".into(), enabled: false }
+        );
+        assert_eq!(journal.unreadable(), 0);
+    }
+
+    #[test]
+    fn a_torn_last_line_costs_only_that_line() {
+        let scratch = Scratch::new("journal-torn");
+        Journal::open(scratch.path()).unwrap().pinned("one", true).unwrap();
+        let whole = text(&scratch);
+        let path = scratch.path().join(FILE);
+        // Cut in the middle of a character as well.
+        let torn = [whole.as_bytes(), &"{\"v\":1,\"seq\":1,\"at\":\"ế".as_bytes()[..20]].concat();
+        fs::write(&path, &torn).unwrap();
+
+        let journal = Journal::open(scratch.path()).unwrap();
+        assert_eq!((journal.records().len(), journal.unreadable()), (1, 1));
+        journal.pinned("two", true).unwrap();
+        drop(journal);
+
+        assert!(fs::read(&path).unwrap().starts_with(&torn));
+        let journal = Journal::open(scratch.path()).unwrap();
+        assert_eq!((journal.records().len(), journal.unreadable()), (2, 1));
+    }
+
+    #[test]
+    fn unknown_lines_are_kept_and_their_numbers_are_not_reused() {
+        let scratch = Scratch::new("journal-unknown");
+        let newer = "{\"v\":2,\"seq\":41,\"at\":\"x\",\"event\":\"dance\"}\nnot json\n\n";
+        fs::write(scratch.path().join(FILE), newer).unwrap();
+        let journal = Journal::open(scratch.path()).unwrap();
+        assert_eq!(journal.unreadable(), 2);
+        assert!(journal.pinned("a", true).unwrap() > 41);
+        assert!(text(&scratch).starts_with(newer));
+    }
+
+    #[test]
+    fn a_second_instance_can_only_read() {
+        let scratch = Scratch::new("journal-second");
+        let first = Journal::open(scratch.path()).unwrap();
+        first.pinned("a", true).unwrap();
+        let second = Journal::open(scratch.path()).unwrap();
+        assert!(!first.is_read_only());
+        assert!(second.is_read_only());
+        assert_eq!(second.records().len(), 1);
+        assert!(matches!(second.pinned("b", true), Err(JournalError::ReadOnly)));
+        drop((first, second));
+        assert!(!Journal::open(scratch.path()).unwrap().is_read_only());
+    }
+
+    #[test]
+    fn an_item_goes_through_its_stages() {
+        let scratch = Scratch::new("journal-stages");
+        let journal = Journal::open(scratch.path()).unwrap();
+        let record = journal.write_numbered(intent).unwrap();
+        assert_eq!(journal.unsettled().len(), 1);
+        // Announced is not moved.
+        assert!(journal.records().is_empty());
+
+        let state = || journal.records()[0].state;
+        let trash_ref = "ref".to_owned();
+        let item = record;
+        journal.write(Event::Trashed { item, trash_ref }).unwrap();
+        assert!(journal.unsettled().is_empty());
+        assert_eq!(state(), RecordState::Open);
+        journal.write(Event::UndoIntent { item }).unwrap();
+        assert_eq!((journal.unsettled().len(), state()), (1, RecordState::Open));
+        journal.write(Event::Restored { item }).unwrap();
+        assert_eq!(state(), RecordState::Undone);
+        journal.write(Event::Gone { item }).unwrap();
+        assert_eq!(state(), RecordState::Final);
+    }
+
+    #[test]
+    fn a_result_for_an_unknown_item_changes_nothing() {
+        let (state, unreadable) = replay(
+            br#"{"v":1,"seq":0,"at":"2026-12-26T10:00:00+07:00","event":"trashed","item":5,"trash_ref":"x"}"#,
+        );
+        assert_eq!((state.records().len(), unreadable), (0, 1));
+    }
+}
