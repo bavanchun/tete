@@ -31,7 +31,10 @@ pub fn folders() -> Folders {
 }
 
 pub fn drives() -> Vec<Drive> {
-    Disks::new_with_refreshed_list()
+    let Ok(disks) = Disks::new_with_refreshed_list() else {
+        return Vec::new();
+    };
+    disks
         .iter()
         .filter(|disk| !disk.is_removable())
         .map(|disk| Drive {
@@ -45,7 +48,7 @@ pub fn drives() -> Vec<Drive> {
 }
 
 pub fn processes() -> Option<Vec<Process>> {
-    let mut system = System::new_with_specifics(RefreshKind::nothing());
+    let mut system = System::new_with_specifics(RefreshKind::nothing()).ok()?;
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,

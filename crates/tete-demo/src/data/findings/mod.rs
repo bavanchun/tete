@@ -108,7 +108,7 @@ impl Spec {
 
 fn targets(folder: &str, items: &[(&str, u64, u64)], newest: SystemTime) -> Vec<Target> {
     let target = |&(name, n, files): &(&str, u64, u64)| Target {
-        path: PathBuf::from(format!("{folder}\\{name}")),
+        path: PathBuf::from(folder).join(name),
         root: PathBuf::from(folder),
         identity: Identity { volume: 0, file: 0 },
         bytes: mib(n),

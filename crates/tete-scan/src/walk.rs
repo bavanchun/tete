@@ -25,6 +25,7 @@ pub enum Kind {
     /// A link or a junction. What it leads to is not looked at.
     Link,
     /// Lives in the cloud. Opening it would download it.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     Cloud,
 }
 
