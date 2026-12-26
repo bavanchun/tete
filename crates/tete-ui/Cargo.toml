@@ -1,0 +1,17 @@
+[package]
+name = "tete-ui"
+description = ""
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tete-core.workspace = true
+unicode-normalization = "0.1.26"
+unicode-width = "0.2.3"
