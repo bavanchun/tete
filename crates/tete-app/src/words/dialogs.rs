@@ -45,7 +45,7 @@ pub fn title(l: Lang, cleaning: &Cleaning) -> String {
             l.pick("Đang chuyển vào Thùng rác", "Moving to the Recycle Bin").to_owned()
         }
         Stage::Running { stopping: true, .. } => l.pick("Đang dừng lại", "Stopping").to_owned(),
-        Stage::Moved(outcome) if outcome.moved.is_empty() => {
+        Stage::Moved(outcome) if outcome.record.is_none() => {
             l.pick("Chưa chuyển được mục nào", "Nothing could be moved").to_owned()
         }
         Stage::Moved(outcome) => {
@@ -84,7 +84,7 @@ pub fn remark(l: Lang, cleaning: &Cleaning, free: Option<(&str, u64)>) -> String
         Stage::Running { stopping: true, .. } => {
             l.pick("Xong mục đang chuyển là dừng.", "It ends as soon as the current item is done.").to_owned()
         }
-        Stage::Moved(outcome) if outcome.moved.is_empty() => l
+        Stage::Moved(outcome) if outcome.record.is_none() => l
             .pick(
                 "Mọi thứ vẫn ở chỗ cũ, lý do ghi trên từng dòng.",
                 "Everything is where it was. Each line says why.",
@@ -122,8 +122,8 @@ fn purged(l: Lang, failed: u32, free: Option<(&str, u64)>) -> String {
     if failed > 0 {
         let items = items(l, u64::from(failed));
         parts.push(l.pick(
-            format!("{items} chưa xóa được, vẫn nằm trong Thùng rác."),
-            format!("{items} could not be deleted and stayed in the bin."),
+            format!("{items} chưa xóa xong, hãy xem lại Thùng rác."),
+            format!("{items} could not be confirmed as deleted. Check the Recycle Bin."),
         ));
     }
     if let Some((drive, free)) = free {

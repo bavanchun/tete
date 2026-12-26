@@ -1,9 +1,11 @@
 //! Checking, clearing, undoing and deleting for good.
 
-use tete_core::{Area, Group, RecordState};
+use tete_core::{Area, Group, Phrase, RecordState};
 use tete_ui::Key;
 
 use super::{BOTH, Session, data};
+use crate::state::cleaning::Stage;
+use crate::state::overlay::Kind;
 use crate::{Cmd, Msg};
 
 fn cleaned(asked: &[Cmd]) -> bool {
@@ -214,4 +216,76 @@ fn an_app_is_removed_by_the_system_after_a_question() {
     s.key(Key::Right);
     s.key(Key::Enter);
     assert_eq!(s.asked(), [Cmd::OpenUri("ms-settings:appsfeatures")]);
+}
+
+fn dialog_stage(s: &Session) -> Option<&Stage> {
+    match s.app.state.overlay.as_ref().map(|o| &o.kind) {
+        Some(Kind::Cleaning(cleaning)) => Some(&cleaning.stage),
+        _ => None,
+    }
+}
+
+#[test]
+fn in_flight_dialogs_cannot_be_dismissed_early() {
+    let mut s = Session::settled(BOTH[1]);
+    s.keys("2");
+    s.key(Key::Enter);
+    s.key(Key::Enter);
+    s.key(Key::Esc);
+    s.key(Key::Esc);
+    assert!(matches!(dialog_stage(&s), Some(Stage::Running { stopping: true, .. })));
+
+    s.answer_clean(&[]);
+    s.keys("u");
+    s.key(Key::Esc);
+    assert!(matches!(dialog_stage(&s), Some(Stage::Undoing(_))));
+
+    s.hear(Msg::Undone { record: 9, restored: 4, lost: 0 });
+    s.keys("2");
+    s.key(Key::Enter);
+    s.key(Key::Enter);
+    s.answer_clean(&[]);
+    s.keys("x");
+    s.key(Key::Right);
+    s.key(Key::Enter);
+    s.key(Key::Esc);
+    assert!(matches!(dialog_stage(&s), Some(Stage::Purging { .. })));
+}
+
+#[test]
+fn a_partially_moved_finding_is_counted_and_unticked() {
+    let mut s = Session::settled(BOTH[1]);
+    s.keys("2");
+    s.key(Key::Enter);
+    s.key(Key::Enter);
+    s.hear(Msg::CleanFinished {
+        moved: Vec::new(),
+        kept: vec![("temp".into(), Phrase::same("in use"))],
+        bytes: 1024,
+        record: Some(9),
+    });
+    s.wait(1.0);
+    assert!(!s.sees("Nothing could be moved"), "{}", s.text());
+    assert!(!s.sees("Everything is where it was"), "{}", s.text());
+    assert!(!s.app.state.cleanup.is_ticked("temp"));
+    s.keys("x");
+    s.wait(0.5);
+    assert!(!s.sees("Delete 0 items for good?"), "{}", s.text());
+    assert!(s.sees("Delete 1 item for good?"), "{}", s.text());
+}
+
+#[test]
+fn a_failed_record_in_a_multi_record_purge_keeps_the_dialog_open() {
+    let mut s = Session::settled(BOTH[1]);
+    let all = data::findings();
+    s.hear(Msg::Journal(vec![
+        data::recycled(4, &[&all[0]], RecordState::Open),
+        data::recycled(2, &[&all[1]], RecordState::Open),
+    ]));
+    s.keys("2x");
+    s.key(Key::Right);
+    s.key(Key::Enter);
+    assert_eq!(s.asked(), [Cmd::Purge(4), Cmd::Purge(2)]);
+    s.hear(Msg::Failed(Phrase::same("no journal")));
+    assert!(matches!(dialog_stage(&s), Some(Stage::Purging { .. })));
 }

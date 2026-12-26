@@ -66,9 +66,19 @@ impl State {
 
     fn cleaned(&mut self, outcome: Outcome) {
         if let Some(record) = outcome.record {
-            self.cleanup.recycled(&outcome.moved, record);
+            let mut ids = outcome.moved.clone();
+            if let Some(RecordKind::Recycled { moved, .. }) = self.journal.record(record).map(|r| &r.kind) {
+                for part in moved {
+                    if !ids.contains(&part.finding) {
+                        ids.push(part.finding.clone());
+                    }
+                }
+            } else if ids.is_empty() && outcome.kept.len() == 1 {
+                ids.push(outcome.kept[0].0.clone());
+            }
+            self.cleanup.recycled(&ids, record);
         }
-        let nothing = outcome.moved.is_empty() && outcome.kept.is_empty();
+        let nothing = outcome.moved.is_empty() && outcome.record.is_none() && outcome.kept.is_empty();
         match self.stage() {
             Some(Stage::Running { .. }) if nothing => {
                 self.overlay = None;
@@ -143,7 +153,9 @@ impl State {
             self.ask_for(Cmd::LoadStartup);
         }
         match self.stage().cloned() {
-            Some(Stage::Running { .. } | Stage::Purging { .. }) => self.overlay = None,
+            Some(Stage::Running { .. }) => self.overlay = None,
+            Some(Stage::Purging { waiting, .. }) if waiting.len() <= 1 => self.overlay = None,
+            Some(Stage::Purging { .. }) => {}
             Some(Stage::Undoing(outcome)) => self.enter_stage(Stage::Moved(outcome)),
             _ => {}
         }

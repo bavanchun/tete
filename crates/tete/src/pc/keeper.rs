@@ -4,11 +4,11 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
 use tete_app::{Msg, Settings};
-use tete_clean::{Cleaner, Fate, Journal, JournalError, Progress, Report, UndoError};
+use tete_clean::{Cleaner, Fate, Journal, JournalError, KeptReason, Progress, Purged, Report, UndoError};
 use tete_core::{Finding, Host, Identity, Phrase, RecordKind, RecordState, StartupApp, TrashError, TrashRef};
 use tete_platform::startup::{self, StartupError};
 use tete_platform::trash::SystemTrash;
@@ -49,6 +49,8 @@ pub struct Keeper {
     jobs: Option<Sender<(Job, Arc<AtomicBool>)>>,
     /// Stops the cleaning jobs that were asked for so far.
     stop: Arc<AtomicBool>,
+    /// Set on exit so queued jobs are skipped instead of running afterwards.
+    quit: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -59,13 +61,13 @@ impl Keeper {
         let cleaner = Cleaner::new(host, Arc::new(SystemTrash), journal.clone());
         let desk = Desk { cleaner, journal, out, config, startups: Box::new(SystemStartups) };
         let (jobs, queue) = channel::<(Job, Arc<AtomicBool>)>();
+        let quit = Arc::new(AtomicBool::new(false));
+        let worker_quit = quit.clone();
         let worker = thread::spawn(move || {
             desk.settle(&|original, identity| SystemTrash.find(original, identity));
-            for (job, stop) in queue {
-                desk.carry_out(job, &stop);
-            }
+            run_queue(&desk, queue, &worker_quit);
         });
-        Ok(Self { jobs: Some(jobs), stop: Arc::default(), worker: Some(worker) })
+        Ok(Self { jobs: Some(jobs), stop: Arc::default(), quit, worker: Some(worker) })
     }
 
     pub fn add(&mut self, job: Job) {
@@ -83,14 +85,24 @@ impl Keeper {
         self.stop.store(true, Ordering::Relaxed);
     }
 
-    /// Stops cleaning after the item in hand, does what is left and waits.
+    /// Stops cleaning after the item in hand, skips queued jobs and waits.
     pub fn finish(&mut self) {
+        self.quit.store(true, Ordering::Relaxed);
         self.stop_cleaning();
         self.jobs = None;
         if let Some(worker) = self.worker.take() {
             // A worker that has crashed has nothing left to finish.
             let _ = worker.join();
         }
+    }
+}
+
+fn run_queue(desk: &Desk, queue: Receiver<(Job, Arc<AtomicBool>)>, quit: &AtomicBool) {
+    for (job, stop) in queue {
+        if quit.load(Ordering::Relaxed) {
+            break;
+        }
+        desk.carry_out(job, &stop);
     }
 }
 
@@ -140,10 +152,10 @@ impl Desk {
             }
         });
         let recorded = report.record.is_some();
-        self.out.send(finished(report));
         if recorded {
             self.show_journal();
         }
+        self.out.send(finished(report));
     }
 
     fn undo(&self, record: u64) {
@@ -207,8 +219,9 @@ impl Desk {
     fn purge(&self, record: u64) {
         match self.cleaner.purge(record) {
             Ok(purged) => {
-                let failed = u32::try_from(purged.kept.len()).unwrap_or(u32::MAX);
-                self.out.send(Msg::Purged { record, bytes: purged.bytes, failed });
+                for message in purged_messages(record, purged) {
+                    self.out.send(message);
+                }
             }
             Err(error) => {
                 self.out.send(Msg::Failed(not_undone(&error)));
@@ -262,6 +275,19 @@ impl Desk {
     fn show_journal(&self) {
         self.out.send(Msg::Journal(self.journal.records()));
     }
+}
+
+fn purged_messages(record: u64, purged: Purged) -> Vec<Msg> {
+    let failed = u32::try_from(purged.kept.len()).unwrap_or(u32::MAX);
+    let mut messages = vec![Msg::Purged { record, bytes: purged.bytes, failed }];
+    if let Some(kept) = purged
+        .kept
+        .iter()
+        .find(|kept| matches!(kept.reason, KeptReason::JournalFailed | KeptReason::Unconfirmed))
+    {
+        messages.push(Msg::Failed(words::kept(kept.reason)));
+    }
+    messages
 }
 
 /// A finding counts as moved only if all of it went. One that went in part is
@@ -326,9 +352,8 @@ mod tests {
     use std::cell::RefCell;
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::mpsc::Receiver;
 
-    use tete_clean::{Kept, KeptReason, Outcome};
+    use tete_clean::{Kept, Outcome};
     use tete_platform::host::SystemHost;
 
     use super::*;
@@ -460,5 +485,33 @@ mod tests {
         assert_eq!(moved, ["all"]);
         assert_eq!(kept.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["part", "none"]);
         assert_eq!((bytes, record), (30, Some(3)));
+    }
+
+    #[test]
+    fn finish_skips_queued_mutating_jobs() {
+        let startups = FakeStartups::default();
+        let told = startups.told.clone();
+        let fixture = fixture("quit-queue", startups);
+        let (jobs, queue) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        jobs.send((switch_off(), stop.clone())).unwrap();
+        jobs.send((switch_off(), stop)).unwrap();
+        drop(jobs);
+        let quit = AtomicBool::new(true);
+        run_queue(&fixture.desk, queue, &quit);
+        assert!(told.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn purge_failure_with_journal_or_unconfirmed_reports_the_reason() {
+        for reason in [KeptReason::JournalFailed, KeptReason::Unconfirmed] {
+            let purged = Purged { items: 0, bytes: 0, kept: vec![Kept { path: PathBuf::new(), reason }] };
+            let messages = purged_messages(7, purged);
+            let want = words::kept(reason);
+            assert!(
+                messages.iter().any(|msg| matches!(msg, Msg::Failed(why) if *why == want)),
+                "{reason:?}: {messages:?}"
+            );
+        }
     }
 }

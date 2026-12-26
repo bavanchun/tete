@@ -99,16 +99,43 @@ fn synced() -> io::Result<Vec<PathBuf>> {
             }
         }
     }
+    normalize_synced(found)
+}
+
+fn normalize_synced(found: Vec<OsString>) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     for text in found {
-        let path = PathBuf::from(text);
-        // An unexpanded `%VAR%` entry cannot be matched reliably; fail closed.
-        if !path.is_absolute() {
+        let lossy = text.to_string_lossy();
+        if lossy.trim().is_empty() {
+            continue;
+        }
+        // An unexpanded `%VAR%` or relative entry cannot be matched reliably;
+        // fail closed so `folders()` falls back to protecting `home`.
+        if contains_env_var(&lossy) {
             return Err(io::Error::other("unexpanded sync root"));
+        }
+        let path = PathBuf::from(text);
+        if !path.is_absolute() {
+            return Err(io::Error::other("relative sync root"));
         }
         paths.push(real(&path).unwrap_or(path));
     }
     Ok(paths)
+}
+
+fn contains_env_var(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            return false;
+        };
+        if end > 0 && after[..end].chars().all(|c| !matches!(c, '\\' | '/' | ' ')) {
+            return true;
+        }
+        rest = &after[end + 1..];
+    }
+    false
 }
 
 pub fn drives() -> Vec<Drive> {
@@ -134,4 +161,16 @@ fn drive(letter: char, system: Option<&PathBuf>) -> Option<Drive> {
         GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&raw mut free), Some(&raw mut total), None).ok()?;
     }
     Some(Drive { name: letter.to_string(), system: system == Some(&root), root, total, free })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synced_skips_empty_and_rejects_unexpanded_entries() {
+        let valid = PathBuf::from(r"C:\tete-nonexistent-sync");
+        assert_eq!(normalize_synced(vec![OsString::from(""), valid.clone().into()]).unwrap(), vec![valid]);
+        assert!(normalize_synced(vec![OsString::from(r"C:\Users\%UNSET%\OneDrive")]).is_err());
+    }
 }

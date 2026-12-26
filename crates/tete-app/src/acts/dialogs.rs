@@ -61,13 +61,11 @@ impl State {
     fn leave_dialog(&mut self) {
         match self.stage() {
             Some(Stage::Running { stopping, .. }) => {
-                if std::mem::replace(stopping, true) {
-                    // Asked twice: the result will arrive as a message.
-                    self.overlay = None;
-                } else {
+                if !std::mem::replace(stopping, true) {
                     self.ask_for(Cmd::StopClean);
                 }
             }
+            Some(Stage::Undoing(_) | Stage::Purging { .. }) => {}
             Some(Stage::Sure { back: Some(_), .. }) => self.back_to_result(),
             _ => self.overlay = None,
         }
@@ -109,7 +107,13 @@ impl State {
     fn ask_again(&mut self) {
         let Some(Stage::Moved(outcome)) = self.stage().cloned() else { return };
         let Outcome { moved, bytes, record: Some(record), .. } = &outcome else { return };
-        let doomed = Doomed { records: vec![*record], count: moved.len() as u64, bytes: *bytes };
+        let count = self
+            .journal
+            .record(*record)
+            .map(crate::state::cleaning::count_of)
+            .filter(|&n| n > 0)
+            .unwrap_or((moved.len() as u64).max(1));
+        let doomed = Doomed { records: vec![*record], count, bytes: *bytes };
         self.enter_stage(Stage::Sure { doomed, back: Some(outcome) });
     }
 

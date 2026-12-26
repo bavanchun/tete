@@ -208,7 +208,7 @@ impl<'a> Gates<'a> {
         });
         let references = (*references).as_ref().ok_or(KeptReason::Unknown)?;
         let place = Place::of(&target.path);
-        let referenced = references.iter().any(|to| to.overlaps(&place));
+        let referenced = references.iter().any(|to| to.names().len() > 1 && to.overlaps(&place));
         ensure(!referenced, KeptReason::Referenced)
     }
 

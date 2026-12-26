@@ -19,7 +19,7 @@ pub fn paths_in(text: &str, variable: impl Fn(&str) -> Option<String>) -> Vec<Pa
         let end = next_path(&tail[2..end]).map_or(end, |next| next + 2);
         let piece = &tail[..end];
         if quoted {
-            if piece.len() > 3 {
+            if !is_drive_only(piece) {
                 found.push(PathBuf::from(piece));
             }
         } else {
@@ -39,8 +39,17 @@ fn readings(piece: &str) -> impl Iterator<Item = PathBuf> {
         .chain([piece.len()])
         .map(|end| piece[..end].trim_end())
         // A drive alone is what remains of a longer path cut at a space.
-        .filter(|path| path.len() > 3)
+        .filter(|path| !is_drive_only(path))
         .map(PathBuf::from)
+}
+
+fn is_drive_only(path: &str) -> bool {
+    let Some(rest) = path.get(3..) else {
+        return true;
+    };
+    let bytes = path.as_bytes();
+    let drive = bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
+    drive && rest.split(['\\', '/']).all(|part| part.trim_matches(['.', ' ']).is_empty())
 }
 
 /// Where the next `X:\` begins.
@@ -144,5 +153,12 @@ mod tests {
     fn quoted_drive_root_is_ignored() {
         assert_eq!(paths(r#""C:\""#), [""; 0]);
         assert_eq!(paths(r#""C:/""#), [""; 0]);
+    }
+
+    #[test]
+    fn quoted_drive_root_variants_are_ignored() {
+        for text in [r#""C:\\""#, r#""C:\ ""#, r#""C://""#, r#""C:\. ""#, r#""C:\..""#] {
+            assert_eq!(paths(text), [""; 0], "{text}");
+        }
     }
 }
