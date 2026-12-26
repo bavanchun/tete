@@ -32,6 +32,7 @@ impl Row {
             bytes: self.mb * MB,
             files: self.files,
             newest: SystemTime::UNIX_EPOCH,
+            entries: Vec::new(),
             companion: None,
         };
         let recycle = self.action == Action::Recycle;

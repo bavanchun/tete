@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use tete_core::Host;
+use tete_core::{FileEntry, Host};
 
 use crate::plain::{is_plain_name, is_too_long, literal};
 use crate::protect::Protected;
@@ -22,6 +22,9 @@ pub struct Tree {
     pub bytes: u64,
     /// In a fixed order.
     pub files: Vec<PathBuf>,
+    /// Per-file snapshot relative to the target, sorted.
+    pub entries: Vec<FileEntry>,
+    pub is_dir: bool,
     /// The newest creation or write time of a file, if there is one.
     pub newest_file: Option<SystemTime>,
     /// The same, with folders counted.
@@ -33,9 +36,16 @@ impl Tree {
     pub fn read(host: &dyn Host, protected: &Protected, top: &Path) -> Result<Self, KeptReason> {
         let deadline = Instant::now() + LONGEST_WALK;
         let found = fs::symlink_metadata(literal(top)).map_err(|error| unread(&error))?;
-        let mut tree = Self { bytes: 0, files: Vec::new(), newest_file: None, newest: newest_time(&found)? };
+        let mut tree = Self {
+            bytes: 0,
+            files: Vec::new(),
+            entries: Vec::new(),
+            is_dir: found.is_dir(),
+            newest_file: None,
+            newest: newest_time(&found)?,
+        };
         let mut folders = Vec::new();
-        tree.add(host, top, &found, &mut folders)?;
+        tree.add(host, top, top, &found, &mut folders)?;
         let mut entries = 0;
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(literal(&folder)).map_err(|error| unread(&error))? {
@@ -58,16 +68,18 @@ impl Tree {
                 // Not what the folder says about it: that can be outdated if the
                 // file was written through a second hard link.
                 let found = fs::symlink_metadata(literal(&path)).map_err(|error| unread(&error))?;
-                tree.add(host, &path, &found, &mut folders)?;
+                tree.add(host, top, &path, &found, &mut folders)?;
             }
         }
         tree.files.sort_unstable();
+        tree.entries.sort_unstable();
         Ok(tree)
     }
 
     fn add(
         &mut self,
         host: &dyn Host,
+        top: &Path,
         path: &Path,
         found: &Metadata,
         folders: &mut Vec<PathBuf>,
@@ -82,9 +94,17 @@ impl Tree {
         if found.is_dir() {
             folders.push(path.to_path_buf());
         } else if found.is_file() {
+            let relative = path.strip_prefix(top).map(Path::to_path_buf).map_err(|_| KeptReason::Unknown)?;
+            let modified = found.modified().map_err(|_| KeptReason::Unknown)?;
+            let created = match found.created() {
+                Ok(created) => Some(created),
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => None,
+                Err(_) => return Err(KeptReason::Unknown),
+            };
             self.bytes = self.bytes.saturating_add(found.len());
             self.newest_file = self.newest_file.max(Some(time));
             self.files.push(path.to_path_buf());
+            self.entries.push(FileEntry { path: relative, bytes: found.len(), created, modified });
         } else {
             // Neither a file nor a folder: a link, a pipe, a device.
             return Err(KeptReason::Detour);

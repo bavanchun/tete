@@ -2,9 +2,6 @@
 
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
-/// Files that an installer looks for by folder, not by name.
-const PACKAGES: [&str; 5] = ["msi", "msp", "mst", "cab", "exe"];
-
 /// A path in a form that can be compared: on Windows, case and the direction
 /// of the slashes do not matter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -26,6 +23,12 @@ impl Key {
     pub fn within(&self, other: &Self) -> bool {
         self.0.strip_prefix(&other.0).is_some_and(|rest| rest.is_empty() || rest.starts_with(MAIN_SEPARATOR))
     }
+
+    /// Components below `base`, if this path lies strictly inside it.
+    pub fn parts_below(&self, base: &Self) -> Option<impl Iterator<Item = &str>> {
+        let rest = self.0.strip_prefix(&base.0)?.strip_prefix(MAIN_SEPARATOR)?;
+        Some(rest.split(MAIN_SEPARATOR))
+    }
 }
 
 /// Is `path` the same as `folder`, or inside it?
@@ -45,19 +48,12 @@ impl References {
         Self(keys)
     }
 
-    /// Does anything point at `path`, into it, or at a folder around it that
-    /// still lies inside `root`?
-    ///
-    /// A pointer at `root` itself, such as the temporary folder, only says that
-    /// some install package is in there. It holds packages back, nothing else.
-    pub fn point_at(&self, path: &Path, root: &Path) -> bool {
-        let package = path.extension().is_some_and(|e| PACKAGES.iter().any(|p| e.eq_ignore_ascii_case(p)));
+    /// Does anything point at `path`, into it, or at a folder around it?
+    /// Matches the cleaner's strict check so a finding is never offered as
+    /// unreferenced if the cleaner would refuse it.
+    pub fn point_at(&self, path: &Path, _root: &Path) -> bool {
         let path = Key::new(path);
-        let root = Key::new(root);
-        self.0.iter().any(|reference| {
-            reference.within(&path)
-                || (path.within(reference) && reference.within(&root) && (*reference != root || package))
-        })
+        self.0.iter().any(|reference| reference.within(&path) || path.within(reference))
     }
 }
 
@@ -80,11 +76,12 @@ mod tests {
     }
 
     #[test]
-    fn a_pointer_at_the_root_only_holds_packages() {
+    fn a_pointer_at_the_root_holds_everything_below_it() {
         let root = path(&["temp"]);
-        let references = References::new(&[root.clone(), path(&[])]);
+        let references = References::new(std::slice::from_ref(&root));
         assert!(references.point_at(&path(&["temp", "setup.MSI"]), &root));
-        assert!(!references.point_at(&path(&["temp", "wct1.tmp"]), &root));
+        assert!(references.point_at(&path(&["temp", "wct1.tmp"]), &root));
+        assert!(!references.point_at(&path(&["other", "wct1.tmp"]), &root));
     }
 
     #[cfg(windows)]

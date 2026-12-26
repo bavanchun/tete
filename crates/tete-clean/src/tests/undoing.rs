@@ -266,3 +266,18 @@ fn a_failed_directory_purge_is_not_marked_still_trashed() {
     assert_eq!(purged.kept.first().map(|k| k.reason), Some(KeptReason::Unconfirmed));
     assert_eq!(journal.unsettled().len(), 1);
 }
+
+#[test]
+fn a_failed_one_file_folder_purge_is_not_marked_still_trashed() {
+    let world = World::new("partial-purge-one");
+    world.file(r"junk\a.tmp");
+    let folder = world.root.join("junk");
+    let record = world.run(&[world.finding(&[&folder])]).record.unwrap();
+    let trash =
+        Arc::new(PartialPurgeTrash { inner: world.trash.clone(), bin: world.scratch.path().join("bin") });
+    let journal = world.journal();
+    let cleaner = Cleaner::new(world.host.clone(), trash, journal.clone());
+    let purged = cleaner.purge(record).unwrap();
+    assert_eq!(purged.kept.first().map(|k| k.reason), Some(KeptReason::Unconfirmed));
+    assert_eq!(journal.unsettled().len(), 1);
+}

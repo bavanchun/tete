@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime};
 
 use tete_clean::{Cleaner, Journal, KeptReason};
-use tete_core::{Action, Area, Finding, Group, Guard, Host, Phrase, RecordState, Target};
+use tete_core::{Action, Area, FileEntry, Finding, Group, Guard, Host, Phrase, RecordState, Target};
 use tete_platform::host::SystemHost;
 use tete_platform::trash::SystemTrash;
 
@@ -41,6 +41,14 @@ fn make_old(path: &Path) {
 }
 
 fn finding(root: &Path, path: &Path) -> Finding {
+    let file = path.join("bản vẽ.tmp");
+    let meta = fs::symlink_metadata(&file).unwrap();
+    let entries = vec![FileEntry {
+        path: PathBuf::from("bản vẽ.tmp"),
+        bytes: meta.len(),
+        created: meta.created().ok(),
+        modified: meta.modified().unwrap(),
+    }];
     let target = Target {
         path: path.to_path_buf(),
         root: root.to_path_buf(),
@@ -48,6 +56,7 @@ fn finding(root: &Path, path: &Path) -> Finding {
         bytes: 10,
         files: 1,
         newest: SystemTime::now(),
+        entries,
         companion: None,
     };
     Finding {

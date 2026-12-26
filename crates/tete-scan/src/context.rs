@@ -23,7 +23,7 @@ pub struct Scan<'a> {
     host: &'a dyn Host,
     emit: &'a (dyn Fn(Event) + Sync),
     answers: &'a Answers,
-    protected: Protected,
+    protected: Option<Protected>,
     user_files: OnceLock<Vec<UserFile>>,
     files: AtomicU64,
     bytes: AtomicU64,
@@ -153,15 +153,10 @@ impl<'a> Scan<'a> {
     /// it is protected, holds something protected, is reached through a link,
     /// or could not be identified.
     pub fn target(&self, root: &Path, path: &Path, tree: &Tree) -> Option<Target> {
+        let protected = self.protected.as_ref()?;
         let inside = within(path, root) && !within(root, path);
         let detour = self.host.detour(root)? || self.host.detour(path)?;
-        if !inside
-            || detour
-            || tree.protected
-            || tree.cloud > 0
-            || !tree.whole()
-            || self.protected.forbids(path)
-        {
+        if !inside || detour || tree.protected || tree.cloud > 0 || !tree.whole() || protected.forbids(path) {
             return None;
         }
         Some(Target {
@@ -171,6 +166,7 @@ impl<'a> Scan<'a> {
             bytes: tree.bytes,
             files: tree.files,
             newest: tree.newest()?,
+            entries: tree.entries.clone(),
             companion: None,
         })
     }

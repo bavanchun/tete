@@ -61,7 +61,7 @@ pub struct Item {
     pub path: PathBuf,
     pub identity: Identity,
     pub bytes: u64,
-    pub files: u64,
+    pub is_dir: Option<bool>,
     pub stage: Stage,
     purge: Option<u64>,
 }
@@ -86,7 +86,7 @@ impl State {
     pub fn apply(&mut self, line: &Line) -> Option<()> {
         let at = line.time()?;
         match &line.event {
-            Event::Intent { record, finding, path, identity, bytes, files, .. } => {
+            Event::Intent { record, finding, path, identity, bytes, is_dir, .. } => {
                 let identity = identity.identity()?;
                 self.records.entry(*record).or_insert((at, Entry::Recycled));
                 self.items.insert(
@@ -98,7 +98,7 @@ impl State {
                         path: PathBuf::from(path),
                         identity,
                         bytes: *bytes,
-                        files: *files,
+                        is_dir: *is_dir,
                         stage: Stage::Leaving,
                         purge: None,
                     },

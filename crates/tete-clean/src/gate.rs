@@ -48,6 +48,10 @@ impl Checked<'_> {
     pub fn files(&self) -> u64 {
         self.tree.files.len() as u64
     }
+
+    pub fn is_dir(&self) -> bool {
+        self.tree.is_dir
+    }
 }
 
 /// Passed every gate a second time, after it was announced, without the
@@ -327,7 +331,8 @@ fn is_spelled_as_on_disk(path: &Path) -> Verdict {
 fn has_not_grown(target: &Target, tree: &Tree) -> Verdict {
     let same = tree.bytes <= target.bytes
         && tree.files.len() as u64 <= target.files
-        && tree.newest_file.is_none_or(|newest| newest <= target.newest);
+        && tree.newest_file.is_none_or(|newest| newest <= target.newest)
+        && tree.entries.iter().all(|entry| target.entries.binary_search(entry).is_ok());
     ensure(same, KeptReason::Changed)
 }
 

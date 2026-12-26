@@ -192,9 +192,17 @@ fn wide(text: &OsStr) -> Vec<u16> {
 
 fn decode(kind: REG_VALUE_TYPE, data: &[u8]) -> Value {
     match kind {
-        REG_SZ | REG_EXPAND_SZ => Value::Text(
-            units(data).split(|unit| *unit == 0).next().map(OsString::from_wide).unwrap_or_default(),
-        ),
+        REG_SZ => Value::Text(first_text(data)),
+        REG_EXPAND_SZ => {
+            let raw = first_text(data);
+            let text = raw
+                .to_str()
+                .map(|text| {
+                    OsString::from(crate::host::commands::expand(text, |name| std::env::var(name).ok()))
+                })
+                .unwrap_or(raw);
+            Value::Text(text)
+        }
         // Empty entries are kept. Pending renames give them a meaning.
         REG_MULTI_SZ => {
             let units = units(data);
@@ -212,6 +220,10 @@ fn decode(kind: REG_VALUE_TYPE, data: &[u8]) -> Value {
         }
         _ => Value::Other,
     }
+}
+
+fn first_text(data: &[u8]) -> OsString {
+    units(data).split(|unit| *unit == 0).next().map(OsString::from_wide).unwrap_or_default()
 }
 
 fn units(data: &[u8]) -> Vec<u16> {
@@ -251,5 +263,14 @@ mod tests {
         let software = Key::open(Hive::User, "Software").unwrap().unwrap();
         assert!(!software.children().unwrap().is_empty());
         assert_eq!(software.value("Tete test, does not exist").unwrap(), None);
+    }
+
+    #[test]
+    fn expand_sz_resolves_environment_variables() {
+        let made = decode(REG_EXPAND_SZ, &bytes(r"%SystemRoot%\Test"));
+        let Value::Text(text) = made else { panic!("{made:?}") };
+        let text = text.to_string_lossy();
+        assert!(!text.contains("%SystemRoot%"), "{text}");
+        assert!(text.ends_with(r"\Test"), "{text}");
     }
 }

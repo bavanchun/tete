@@ -144,9 +144,10 @@ impl Cleaner {
         if result.is_ok() && self.trash.holds(place) == Some(false) {
             return self.note(Event::Purged { item: item.seq });
         }
-        // A failed purge of a multi-file folder may have removed part of it.
-        // Leave it unsettled instead of claiming it is still intact in the bin.
-        if result.is_err() && item.files > 1 {
+        // A failed purge of a folder (or an older record whose kind is unknown)
+        // may have removed part of it. Leave it unsettled instead of claiming
+        // it is still intact in the bin.
+        if result.is_err() && item.is_dir != Some(false) {
             return Err(KeptReason::Unconfirmed);
         }
         self.explain(item, place, result)

@@ -155,7 +155,7 @@ impl<'a> Run<'a> {
         let checked = self.gates.check(&finding.guard, target)?;
         // Reading a large folder takes a while.
         self.may_go_on()?;
-        let item = self.announce(finding, target, checked.bytes(), checked.files())?;
+        let item = self.announce(finding, target, checked.bytes(), checked.files(), checked.is_dir())?;
         let needed = self.needed.get(&target.identity.volume).copied();
         let cleared = match self.gates.clear(&checked, needed.unwrap_or(u64::MAX)) {
             Ok(cleared) => cleared,
@@ -199,6 +199,7 @@ impl<'a> Run<'a> {
         target: &Target,
         bytes: u64,
         files: u64,
+        is_dir: bool,
     ) -> Result<u64, KeptReason> {
         let path = target.path.to_str().ok_or(KeptReason::OddPath)?;
         let written = self.cleaner.journal.write_numbered(|seq| Event::Intent {
@@ -209,6 +210,7 @@ impl<'a> Run<'a> {
             identity: target.identity.into(),
             bytes,
             files,
+            is_dir: Some(is_dir),
         });
         match written {
             Ok(seq) => {

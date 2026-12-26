@@ -103,24 +103,29 @@ pub struct Protected {
 }
 
 impl Protected {
-    pub fn new(folders: &Folders) -> Self {
-        let mut closed: Vec<PathBuf> = Vec::new();
-        closed.extend(folders.system.clone());
+    /// `None` if a folder is unknown, because then the list has a hole.
+    pub fn new(folders: &Folders) -> Option<Self> {
+        let home = folders.home.as_ref()?;
+        let (local, roaming) = (folders.local_data.as_ref()?, folders.roaming_data.as_ref()?);
+        let shared = folders.program_data.as_ref()?;
+        let drive = folders.system_drive.as_ref()?;
+        if folders.programs.is_empty() {
+            return None;
+        }
+        let mut closed: Vec<PathBuf> = vec![folders.system.clone()?];
         closed.extend(folders.programs.iter().cloned());
         closed.extend(folders.synced.iter().cloned());
 
-        if let Some(data) = &folders.program_data {
-            let autodesk = data.join("Autodesk");
-            closed.extend([
-                data.join("Package Cache"),
-                data.join("FLEXnet"),
-                autodesk.join("ODIS"),
-                autodesk.join("Uninstallers"),
-                autodesk.join("AdskLicensing"),
-                data.join("NVIDIA Corporation").join("Installer2"),
-            ]);
-        }
-        for data in [&folders.local_data, &folders.roaming_data].into_iter().flatten() {
+        let autodesk = shared.join("Autodesk");
+        closed.extend([
+            shared.join("Package Cache"),
+            shared.join("FLEXnet"),
+            autodesk.join("ODIS"),
+            autodesk.join("Uninstallers"),
+            autodesk.join("AdskLicensing"),
+            shared.join("NVIDIA Corporation").join("Installer2"),
+        ]);
+        for data in [local, roaming] {
             let microsoft = data.join("Microsoft");
             closed.extend(
                 ["Credentials", "Protect", "Crypto", "Vault", "SystemCertificates"]
@@ -129,38 +134,28 @@ impl Protected {
             closed.extend(["Packages", "Tete"].map(|name| data.join(name)));
         }
 
-        let mut tops: Vec<PathBuf> = Vec::new();
-        tops.extend(folders.system_drive.clone());
-        tops.extend(folders.program_data.clone());
+        let tops: Vec<PathBuf> = vec![drive.clone(), shared.clone(), home.clone()];
         let mut themselves: Vec<PathBuf> = Vec::new();
-        if let Some(home) = &folders.home {
-            tops.push(home.clone());
-            if let Some(users) = home.parent() {
-                themselves.push(users.to_owned());
-                closed.extend(["Default", "Public"].map(|name| users.join(name)));
-            }
+        if let Some(users) = home.parent() {
+            themselves.push(users.to_owned());
+            closed.extend(["Default", "Public"].map(|name| users.join(name)));
         }
-        themselves.extend(
-            [
-                &folders.temp,
-                &folders.local_data,
-                &folders.roaming_data,
-                &folders.desktop,
-                &folders.documents,
-                &folders.downloads,
-            ]
-            .into_iter()
-            .flatten()
-            .cloned(),
-        );
+        themselves.extend([
+            folders.temp.clone()?,
+            local.clone(),
+            roaming.clone(),
+            folders.desktop.clone()?,
+            folders.documents.clone()?,
+            folders.downloads.clone()?,
+        ]);
 
         let keys = |paths: Vec<PathBuf>| paths.iter().map(|path| Key::new(path)).collect();
-        Self {
+        Some(Self {
             closed: keys(closed),
             tops: keys(tops),
             themselves: keys(themselves),
-            home: folders.home.clone(),
-        }
+            home: Some(home.clone()),
+        })
     }
 
     /// Must this path stay, judging by where it is and what it is called?
@@ -182,11 +177,17 @@ impl Protected {
     /// Settings of tools live in folders like `~/.name`.
     fn hidden(&self, path: &Path) -> bool {
         let Some(home) = &self.home else { return false };
-        let Ok(inside) = path.strip_prefix(home) else {
+        let key = Key::new(path);
+        let home = Key::new(home);
+        let Some(parts) = key.parts_below(&home) else {
             return false;
         };
-        let dotted = inside.iter().next().is_some_and(|first| first.as_encoded_bytes().starts_with(b"."));
-        dotted && !HIDDEN_CACHES.iter().any(|cache| inside.starts_with(cache.iter().collect::<PathBuf>()))
+        let inside: Vec<&str> = parts.collect();
+        let dotted = inside.first().is_some_and(|first| first.starts_with('.'));
+        dotted
+            && !HIDDEN_CACHES
+                .iter()
+                .any(|cache| inside.len() >= cache.len() && inside.iter().zip(*cache).all(|(a, b)| a == b))
     }
 }
 
@@ -234,11 +235,13 @@ mod tests {
             programs: vec![base().join("Program Files")],
             system: Some(base().join("Windows")),
             system_drive: Some(base()),
+            desktop: Some(home.join("Desktop")),
             documents: Some(home.join("Documents")),
+            downloads: Some(home.join("Downloads")),
             synced: vec![home.join("OneDrive")],
             home: Some(home),
-            ..Folders::default()
         })
+        .unwrap()
     }
 
     #[test]
@@ -288,5 +291,12 @@ mod tests {
         for name in ["wct1.tmp", "setup.log", "đ.tmp"] {
             assert!(!personal(Path::new(name)), "{name}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_home_dirs_match_regardless_of_case() {
+        let places = places();
+        assert!(places.forbids(Path::new(r"c:\users\lan\.cargo\bin")));
     }
 }

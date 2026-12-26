@@ -633,3 +633,47 @@ fn a_self_main_or_non_local_companion_holds_the_target() {
         Some(Companion::Unchanged { path: kept, identity: kept_id, bytes: 10, modified: kept_mod });
     world.refuses(&finding, KeptReason::NotLocal);
 }
+
+#[test]
+fn a_file_moved_into_a_directory_after_scan_is_kept() {
+    let world = World::new("s4-moved-in");
+    let big = world.file(r"junk\a.tmp");
+    let small = world.file(r"junk\b.tmp");
+    fs::write(&big, "01234567890123456789").unwrap();
+    fs::write(&small, "0123456789").unwrap();
+    let pdf = world.scratch.path().join("report.pdf");
+    fs::write(&pdf, "012345678901234").unwrap();
+    world.settle_down();
+    age(&pdf, 40);
+
+    let folder = world.root.join("junk");
+    let mut finding = world.finding(&[&folder]);
+    finding.guard.min_age_days = 0;
+
+    fs::remove_file(&big).unwrap();
+    let moved_pdf = folder.join("report.pdf");
+    fs::rename(&pdf, &moved_pdf).unwrap();
+    age(&folder, 30);
+    world.refuses(&finding, KeptReason::Changed);
+}
+
+#[test]
+fn a_same_count_and_size_swap_between_check_and_clear_is_noticed() {
+    let world = World::new("s4-inplace-swap");
+    let a = world.file(r"junk\a.tmp");
+    let b = world.file(r"junk\b.tmp");
+    let folder = world.root.join("junk");
+    let mut finding = world.finding(&[&folder]);
+    finding.guard.min_age_days = 0;
+    let hook = Box::new(move || {
+        fs::write(&a, "012345678901").unwrap();
+        fs::write(&b, "01234567").unwrap();
+        age(&a, 40);
+        age(&b, 40);
+    });
+    world.host.set().at_question.insert(3, hook);
+    let report = world.run(&[finding]);
+    assert_eq!(report.items(), 0);
+    assert_eq!(report.outcomes[0].kept.first().map(|k| k.reason), Some(KeptReason::Changed));
+    assert!(folder.exists());
+}

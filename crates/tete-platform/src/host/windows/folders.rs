@@ -31,7 +31,7 @@ pub fn folders() -> Folders {
         local_data: known(&FOLDERID_LocalAppData),
         roaming_data: known(&FOLDERID_RoamingAppData),
         program_data: known(&FOLDERID_ProgramData),
-        programs: [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86].into_iter().filter_map(known).collect(),
+        programs: programs(),
         system_drive: system.as_ref().and_then(|path| path.ancestors().last().map(PathBuf::from)),
         system,
         desktop: known(&FOLDERID_Desktop),
@@ -49,6 +49,18 @@ pub(super) fn public_desktop() -> Option<PathBuf> {
 /// The Windows folder.
 pub fn system() -> Option<PathBuf> {
     known(&FOLDERID_Windows)
+}
+
+fn programs() -> Vec<PathBuf> {
+    let first = known(&FOLDERID_ProgramFiles);
+    if cfg!(target_pointer_width = "64") {
+        match (first, known(&FOLDERID_ProgramFilesX86)) {
+            (Some(a), Some(b)) => vec![a, b],
+            _ => Vec::new(),
+        }
+    } else {
+        first.into_iter().collect()
+    }
 }
 
 /// Also answers for a folder that was moved, for example into OneDrive.
@@ -87,7 +99,16 @@ fn synced() -> io::Result<Vec<PathBuf>> {
             }
         }
     }
-    Ok(found.into_iter().map(PathBuf::from).filter(|path| path.is_absolute()).collect())
+    let mut paths = Vec::new();
+    for text in found {
+        let path = PathBuf::from(text);
+        // An unexpanded `%VAR%` entry cannot be matched reliably; fail closed.
+        if !path.is_absolute() {
+            return Err(io::Error::other("unexpanded sync root"));
+        }
+        paths.push(real(&path).unwrap_or(path));
+    }
+    Ok(paths)
 }
 
 pub fn drives() -> Vec<Drive> {

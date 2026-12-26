@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use tete_core::host::{Folders, InstalledApp, Launch, Process};
 use tete_core::{
-    Action, Area, Drive, ExpectedItem, Finding, Group, Guard, Host, Identity, Phrase, Target, Trash,
-    TrashError, TrashRef,
+    Action, Area, Drive, ExpectedItem, FileEntry, Finding, Group, Guard, Host, Identity, Phrase, Target,
+    Trash, TrashError, TrashRef,
 };
 use tete_platform::host::SystemHost;
 
@@ -324,6 +324,18 @@ impl World {
         let inside = everything(path);
         let found: Vec<_> = inside.iter().map(|path| fs::symlink_metadata(literal(path)).unwrap()).collect();
         let files = || found.iter().filter(|found| found.is_file());
+        let mut entries: Vec<FileEntry> = inside
+            .iter()
+            .zip(&found)
+            .filter(|(_, meta)| meta.is_file())
+            .map(|(file, meta)| FileEntry {
+                path: file.strip_prefix(path).unwrap().to_path_buf(),
+                bytes: meta.len(),
+                created: meta.created().ok(),
+                modified: meta.modified().unwrap(),
+            })
+            .collect();
+        entries.sort();
         Target {
             path: path.to_path_buf(),
             root: self.root.clone(),
@@ -335,6 +347,7 @@ impl World {
                 .map(|found| found.modified().unwrap().max(found.created().unwrap()))
                 .max()
                 .unwrap(),
+            entries,
             companion: None,
         }
     }

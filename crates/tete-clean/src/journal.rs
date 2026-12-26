@@ -239,6 +239,7 @@ mod tests {
             identity: Identity { volume: 7, file: u128::MAX }.into(),
             bytes: 10,
             files: 1,
+            is_dir: Some(false),
         }
     }
 

@@ -21,6 +21,7 @@ const NAMES: &[&str] = &[
     "uninstallers",
     "package cache",
     "network license manager",
+    "windowsapps",
     // Keys and passwords
     ".ssh",
     ".gnupg",
@@ -38,11 +39,15 @@ const NAMES: &[&str] = &[
     "indexeddb",
     "service worker",
     "sync data",
+    "local extension settings",
     "logins.json",
     "key4.db",
+    "places.sqlite",
     "cookies.sqlite",
     // Work and play
     ".git",
+    ".hg",
+    ".svn",
     ".claude",
     ".codex",
     "steamapps",
@@ -55,7 +60,22 @@ const NAMES: &[&str] = &[
 
 /// Ordinary words that only mean something inside a browser's own data.
 const BROWSER_NAMES: &[&str] = &["network", "extensions"];
-const BROWSER_ROOTS: &[&str] = &["user data", "ebwebview", "htmlcache", "profiles"];
+const BROWSER_ROOTS: &[&str] = &[
+    "user data",
+    "ebwebview",
+    "htmlcache",
+    "profiles",
+    "opera stable",
+    "discord",
+    "teams",
+    "code",
+    "browser",
+];
+
+/// Folders inside a hidden settings folder of the home that hold nothing but
+/// downloads.
+const HIDDEN_CACHES: &[&[&str]] =
+    &[&[".cargo", "registry", "cache"], &[".cargo", "registry", "src"], &[".gradle", "caches"]];
 
 /// Virtual disks, mailboxes, and what is left of a drawing after a crash.
 const ENDINGS: &[&str] =
@@ -191,6 +211,7 @@ impl Protected {
             || self.top_kept.iter().any(|kept| kept.is_within(&place) || place.is_at_most_one_below(kept))
             || self.belongs_to_another_user(&place)
             || self.is_cloud(&place)
+            || self.is_hidden(&place)
             || is_special_at_the_top(&place)
             || (0..place.names().len()).any(|at| is_protected_name(place.names(), at))
     }
@@ -213,6 +234,19 @@ impl Protected {
                 .names()
                 .get(self.home.names().len())
                 .is_some_and(|name| CLOUD_STARTS.iter().any(|start| name.starts_with(start)))
+    }
+
+    /// Settings of tools live in folders like `~/.name`.
+    fn is_hidden(&self, place: &Place) -> bool {
+        if !place.is_within(&self.home) {
+            return false;
+        }
+        let inside = &place.names()[self.home.names().len()..];
+        let dotted = inside.first().is_some_and(|name| name.starts_with('.'));
+        dotted
+            && !HIDDEN_CACHES
+                .iter()
+                .any(|cache| inside.len() >= cache.len() && inside.iter().zip(*cache).all(|(a, b)| a == b))
     }
 }
 
@@ -380,5 +414,23 @@ mod tests {
         assert!(inside("Autodesk/WI/{1}/.git"));
         assert!(inside("Autodesk/WI/{1}/Network License Manager"));
         assert!(!inside("Autodesk/WI/{1}/setup.exe"));
+    }
+
+    #[test]
+    fn missing_names_dotdirs_and_electron_browser_data_stay() {
+        for path in [
+            "Users/Ngân/.cargo/bin",
+            "Users/Ngân/.cargo/credentials.toml",
+            "Users/Ngân/.config/gh/hosts.yml",
+            "Users/Ngân/AppData/Roaming/Mozilla/Firefox/Profiles/abc/places.sqlite",
+            "Users/Ngân/AppData/Local/Google/Chrome/User Data/Default/Local Extension Settings/abc",
+            "Work/.hg/store",
+            "Work/.svn/entries",
+            "Apps/WindowsApps/pkg",
+            "Users/Ngân/AppData/Roaming/discord/Network",
+            "Users/Ngân/AppData/Local/Opera Software/Opera Stable/Network",
+        ] {
+            assert!(forbids(path), "{path}");
+        }
     }
 }

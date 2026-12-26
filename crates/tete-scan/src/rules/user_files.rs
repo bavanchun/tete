@@ -102,12 +102,15 @@ pub fn list(scan: &Scan) -> Vec<UserFile> {
 fn roots(scan: &Scan, include_drives: bool, closed: &[Key]) -> Vec<Root> {
     let folders = &scan.folders;
     let synced = |path: &Path| folders.synced.iter().any(|root| within(path, root));
-    let mut roots: Vec<Root> = [&folders.downloads, &folders.desktop, &folders.documents]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .map(|path| Root { path, check_by_hand: false })
-        .collect();
+    let mut roots: Vec<Root> = Vec::new();
+    let mut seen: Vec<Key> = Vec::new();
+    for path in [&folders.downloads, &folders.desktop, &folders.documents].into_iter().flatten() {
+        let key = Key::new(path);
+        if !synced(path) && !seen.contains(&key) {
+            seen.push(key);
+            roots.push(Root { path: path.clone(), check_by_hand: false });
+        }
+    }
     if include_drives {
         for drive in scan.drives().iter().filter(|drive| !drive.system) {
             let drive_root = protect::drive_root(drive);
@@ -115,19 +118,18 @@ fn roots(scan: &Scan, include_drives: bool, closed: &[Key]) -> Vec<Root> {
                 continue;
             }
             if let Some(reading) = walk::read(scan, &drive_root) {
-                roots.extend(
-                    reading
-                        .entries
-                        .iter()
-                        .filter(|entry| entry.is_folder() && worth_entering(entry))
-                        .map(|entry| drive_root.join(&entry.name))
-                        .filter(|path| !closed.contains(&Key::new(path)))
-                        .map(|path| Root { path, check_by_hand: true }),
-                );
+                for entry in reading.entries.iter().filter(|entry| entry.is_folder() && worth_entering(entry))
+                {
+                    let path = drive_root.join(&entry.name);
+                    let key = Key::new(&path);
+                    if !synced(&path) && !closed.contains(&key) && !seen.contains(&key) {
+                        seen.push(key);
+                        roots.push(Root { path, check_by_hand: true });
+                    }
+                }
             }
         }
     }
-    roots.retain(|root| !synced(&root.path));
     roots
 }
 
@@ -207,5 +209,14 @@ mod tests {
         let movie = files.iter().find(|file| file.path.ends_with("movie.bin")).unwrap();
         assert_eq!(movie.root, pc.path("Other/Projects"));
         assert!(!files.iter().any(|file| file.path.ends_with("top.bin")));
+    }
+
+    #[test]
+    fn a_known_folder_on_a_non_system_drive_is_listed_once() {
+        let mut pc = Pc::new();
+        pc.add_drive("Other");
+        pc.host.folders.downloads = Some(pc.path("Other/Downloads"));
+        pc.file("Other/Downloads/movie.bin", 9 * MB, 5);
+        assert_eq!(listed(&pc), [pc.path("Other/Downloads/movie.bin")]);
     }
 }

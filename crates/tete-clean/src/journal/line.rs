@@ -39,6 +39,8 @@ pub enum Event {
         identity: FileId,
         bytes: u64,
         files: u64,
+        #[serde(default)]
+        is_dir: Option<bool>,
     },
     Trashed {
         item: u64,

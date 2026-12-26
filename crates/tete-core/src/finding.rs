@@ -92,6 +92,16 @@ pub struct Part {
     pub bytes: u64,
 }
 
+/// One file that was inside a target when it was scanned.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FileEntry {
+    /// Relative to the target (empty when the target itself is a file).
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub created: Option<SystemTime>,
+    pub modified: SystemTime,
+}
+
 /// Another file that must still hold before this target may go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Companion {
@@ -113,6 +123,8 @@ pub struct Target {
     pub files: u64,
     /// The newest creation or write time anywhere inside.
     pub newest: SystemTime,
+    /// Every file inside the target as scanned, sorted.
+    pub entries: Vec<FileEntry>,
     /// Another file that must still be intact before this target may go.
     pub companion: Option<Companion>,
 }

@@ -48,7 +48,7 @@ const fn app(
     App { id, name, base: Base::Roaming, home, engine: Engine::Chromium, programs, browser: false }
 }
 
-const APPS: [App; 13] = [
+const APPS: [App; 11] = [
     browser("chrome", "Chrome", "Google/Chrome/User Data", &["chrome.exe"]),
     browser("edge", "Edge", "Microsoft/Edge/User Data", &["msedge.exe"]),
     browser("brave", "Brave", "BraveSoftware/Brave-Browser/User Data", &["brave.exe"]),
@@ -62,9 +62,7 @@ const APPS: [App; 13] = [
     app("discord", "Discord", "discord", &["discord.exe"]),
     app("teams", "Teams", "Microsoft/Teams", &["teams.exe"]),
     app("vscode", "VS Code", "Code", &["code.exe"]),
-    app("zalo", "Zalo", "ZaloData", &["zalo.exe"]),
     App { base: Base::Local, ..app("spotify", "Spotify", "Spotify/Browser", &["spotify.exe"]) },
-    App { base: Base::Local, ..app("zalo.local", "Zalo", "ZaloPC", &["zalo.exe"]) },
 ];
 
 pub fn run(scan: &Scan) {

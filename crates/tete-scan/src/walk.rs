@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use tete_core::Part;
+use tete_core::{FileEntry, Part};
 
 use crate::context::Scan;
 use crate::pool::{crawl, lock};
@@ -179,6 +179,8 @@ pub struct Tree {
     pub personal: bool,
     /// The largest things directly inside.
     pub parts: Vec<Part>,
+    /// Per-file snapshot relative to the target, sorted.
+    pub entries: Vec<FileEntry>,
     whole: bool,
     newest: Option<SystemTime>,
     undated: bool,
@@ -188,6 +190,16 @@ impl Tree {
     pub fn of_file(entry: &Entry) -> Self {
         let mut tree = Self { whole: true, ..Self::default() };
         tree.add(entry);
+        if entry.is_file()
+            && let Some(modified) = entry.modified
+        {
+            tree.entries.push(FileEntry {
+                path: PathBuf::new(),
+                bytes: entry.bytes,
+                created: entry.created,
+                modified,
+            });
+        }
         tree
     }
 
@@ -200,6 +212,7 @@ impl Tree {
     pub fn include(&mut self, other: &Self) {
         self.merge(other);
         self.parts.clear();
+        self.entries.clear();
     }
 
     /// Every folder inside was read to the end.
@@ -256,6 +269,7 @@ impl Tree {
         self.whole &= other.whole;
         self.undated |= other.undated;
         self.newest = self.newest.max(other.newest);
+        self.entries.extend_from_slice(&other.entries);
     }
 }
 
@@ -285,15 +299,24 @@ pub fn measure(scan: &Scan, roots: &[PathBuf]) -> Vec<Tree> {
                 tree.add(&entry);
                 if entry.is_folder() {
                     jobs.push(Job { root, child: None, folder: path.clone() });
+                } else if entry.is_file()
+                    && let Some(modified) = entry.modified
+                {
+                    tree.entries.push(FileEntry {
+                        path: PathBuf::new(),
+                        bytes: entry.bytes,
+                        created: entry.created,
+                        modified,
+                    });
                 }
             }
             Mutex::new(Sum { tree, children: Vec::new() })
         })
         .collect();
 
-    crawl(scan.stop, jobs, &|job| match sums.get(job.root) {
-        Some(sum) => add_folder(scan, &job, sum),
-        None => Vec::new(),
+    crawl(scan.stop, jobs, &|job| match (sums.get(job.root), roots.get(job.root)) {
+        (Some(sum), Some(top)) => add_folder(scan, &job, top, sum),
+        _ => Vec::new(),
     });
 
     sums.into_iter()
@@ -301,13 +324,14 @@ pub fn measure(scan: &Scan, roots: &[PathBuf]) -> Vec<Tree> {
             let sum = sum.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut tree = sum.tree;
             tree.whole &= !scan.stopped();
+            tree.entries.sort_unstable();
             tree.parts = largest(sum.children);
             tree
         })
         .collect()
 }
 
-fn add_folder(scan: &Scan, job: &Job, sum: &Mutex<Sum>) -> Vec<Job> {
+fn add_folder(scan: &Scan, job: &Job, top: &Path, sum: &Mutex<Sum>) -> Vec<Job> {
     let Some(reading) = read(scan, &job.folder) else {
         lock(sum).tree.whole = false;
         return Vec::new();
@@ -315,6 +339,17 @@ fn add_folder(scan: &Scan, job: &Job, sum: &Mutex<Sum>) -> Vec<Job> {
     let mut here = Tree { whole: reading.whole, ..Tree::default() };
     for entry in &reading.entries {
         here.add(entry);
+        if entry.is_file()
+            && let Some(modified) = entry.modified
+            && let Ok(relative) = job.folder.join(&entry.name).strip_prefix(top)
+        {
+            here.entries.push(FileEntry {
+                path: relative.to_path_buf(),
+                bytes: entry.bytes,
+                created: entry.created,
+                modified,
+            });
+        }
     }
 
     let mut sum = lock(sum);

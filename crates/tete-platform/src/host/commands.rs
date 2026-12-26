@@ -19,7 +19,9 @@ pub fn paths_in(text: &str, variable: impl Fn(&str) -> Option<String>) -> Vec<Pa
         let end = next_path(&tail[2..end]).map_or(end, |next| next + 2);
         let piece = &tail[..end];
         if quoted {
-            found.push(PathBuf::from(piece));
+            if piece.len() > 3 {
+                found.push(PathBuf::from(piece));
+            }
         } else {
             found.extend(readings(piece));
         }
@@ -66,7 +68,7 @@ fn kernel_forms(text: &str, variable: &impl Fn(&str) -> Option<String>) -> Strin
     text.to_owned()
 }
 
-fn expand(text: &str, variable: &impl Fn(&str) -> Option<String>) -> String {
+pub(crate) fn expand(text: &str, variable: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('%') {
@@ -136,5 +138,11 @@ mod tests {
     #[test]
     fn names_in_vietnamese_stay_whole() {
         assert_eq!(paths("\"D:\\Đồ án\\vẽ.exe\" -x"), ["D:\\Đồ án\\vẽ.exe"]);
+    }
+
+    #[test]
+    fn quoted_drive_root_is_ignored() {
+        assert_eq!(paths(r#""C:\""#), [""; 0]);
+        assert_eq!(paths(r#""C:/""#), [""; 0]);
     }
 }
