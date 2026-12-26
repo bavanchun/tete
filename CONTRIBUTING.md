@@ -1,0 +1,51 @@
+# Contributing to Tê Tê
+
+Thank you for taking a look. These rules apply to every change.
+
+## Priorities
+
+1. The safety of the user's data.
+2. Clean code that is easy to read and change.
+3. Speed and size.
+4. New features.
+
+When two of them pull in different directions, the higher one wins.
+
+## Code
+
+- **One responsibility each.** A module has one reason to change. If describing it takes an "and", split it.
+- **The core does not know the operating system.** Windows, macOS and Linux live behind small traits.
+- **Screens hold no rules.** A screen receives state and emits intent. It never reads the disk or decides what counts as junk.
+- **Dependencies point one way:** interface, then application, then core.
+- **Extend by adding, not by editing.** A new cleaning rule does not touch the others.
+- **Use a pattern when it makes the code simpler.** Do not build abstractions for needs that do not exist yet.
+- **Let types prevent mistakes.** An invalid state should not be representable.
+- **Handle errors or pass them up.** No `unwrap`, `expect` or `panic!` outside tests.
+- **No quick hacks.** No magic numbers, no sleeping until an error goes away, no silenced warnings.
+- **Keep `unsafe` in the platform layer,** in small blocks, each with a `SAFETY` comment.
+- **All visible text goes through the translation files,** in both English and Vietnamese.
+
+## Deleting files
+
+- Not knowing means not deleting. A read error, a denied permission or a timeout all count as not knowing.
+- Every cleaning rule comes with at least two tests: one item it must accept and a similar one it must refuse.
+- Tests only touch temporary folders that they created themselves.
+
+## Git
+
+- `main` always works. Changes arrive through a branch and a pull request.
+- Branch names: `feat/…`, `fix/…`, `docs/…`, `chore/…`.
+- Commits follow [Conventional Commits](https://www.conventionalcommits.org/), in English, in the imperative mood. One idea per commit.
+- Keep pull requests small. Say what changed, why, and how you checked it.
+- Never commit keys, passwords, scans of a personal computer or copyrighted sample files.
+
+## Before opening a pull request
+
+Once there is Rust code, these four commands must pass. CI runs exactly the same four.
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release
+```
