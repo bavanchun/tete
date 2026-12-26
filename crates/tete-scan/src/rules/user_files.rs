@@ -48,21 +48,30 @@ impl UserFile {
     }
 }
 
-/// Lists Downloads, Desktop, Documents and the drives beside the system drive.
+struct Root {
+    path: PathBuf,
+    /// Top-level folders on a non-system drive may themselves be apps or repos.
+    check_by_hand: bool,
+}
+
+/// Lists Downloads, Desktop, Documents and the top-level folders of drives
+/// beside the system drive. Files directly on a drive root stay unlisted.
 pub fn list(scan: &Scan) -> Vec<UserFile> {
-    let roots = roots(scan);
-    let mut closed: Vec<Key> = roots.iter().map(|root| Key::new(root)).collect();
-    closed.extend(
-        scan.installed().unwrap_or_default().iter().filter_map(|app| app.location.as_deref()).map(Key::new),
-    );
+    let installed = scan.installed();
+    let mut closed: Vec<Key> = scan.folders.synced.iter().map(|path| Key::new(path)).collect();
+    if let Some(apps) = installed {
+        closed.extend(apps.iter().filter_map(|app| app.location.as_deref()).map(Key::new));
+    }
+    let roots = roots(scan, installed.is_some(), &closed);
+    closed.extend(roots.iter().map(|root| Key::new(&root.path)));
 
     let found = Mutex::new(Vec::new());
-    let first = roots.iter().map(|root| (root, root.clone())).collect();
-    crawl(scan.stop, first, &|(root, folder): (&PathBuf, PathBuf)| {
+    let first = roots.iter().map(|root| (root, root.path.clone())).collect();
+    crawl(scan.stop, first, &|(root, folder): (&Root, PathBuf)| {
         let Some(reading) = walk::read(scan, &folder) else {
             return Vec::new();
         };
-        if folder != *root && !by_hand(&reading) {
+        if (root.check_by_hand || folder != root.path) && !by_hand(&reading) {
             return Vec::new();
         }
         let files: Vec<UserFile> = reading
@@ -70,7 +79,7 @@ pub fn list(scan: &Scan) -> Vec<UserFile> {
             .iter()
             .filter(|entry| entry.is_file())
             .map(|entry| UserFile {
-                root: root.clone(),
+                root: root.path.clone(),
                 path: folder.join(&entry.name),
                 entry: entry.clone(),
             })
@@ -90,16 +99,36 @@ pub fn list(scan: &Scan) -> Vec<UserFile> {
     files
 }
 
-fn roots(scan: &Scan) -> Vec<PathBuf> {
+fn roots(scan: &Scan, include_drives: bool, closed: &[Key]) -> Vec<Root> {
     let folders = &scan.folders;
     let synced = |path: &Path| folders.synced.iter().any(|root| within(path, root));
-    [&folders.downloads, &folders.desktop, &folders.documents]
+    let mut roots: Vec<Root> = [&folders.downloads, &folders.desktop, &folders.documents]
         .into_iter()
         .flatten()
         .cloned()
-        .chain(scan.drives().iter().filter(|drive| !drive.system).map(protect::drive_root))
-        .filter(|root| !synced(root))
-        .collect()
+        .map(|path| Root { path, check_by_hand: false })
+        .collect();
+    if include_drives {
+        for drive in scan.drives().iter().filter(|drive| !drive.system) {
+            let drive_root = protect::drive_root(drive);
+            if synced(&drive_root) {
+                continue;
+            }
+            if let Some(reading) = walk::read(scan, &drive_root) {
+                roots.extend(
+                    reading
+                        .entries
+                        .iter()
+                        .filter(|entry| entry.is_folder() && worth_entering(entry))
+                        .map(|entry| drive_root.join(&entry.name))
+                        .filter(|path| !closed.contains(&Key::new(path)))
+                        .map(|path| Root { path, check_by_hand: true }),
+                );
+            }
+        }
+    }
+    roots.retain(|root| !synced(&root.path));
+    roots
 }
 
 fn worth_entering(entry: &Entry) -> bool {
@@ -118,4 +147,65 @@ fn by_hand(reading: &Reading) -> bool {
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+    use crate::answers::Answers;
+    use crate::testing::{MB, Pc};
+
+    fn list_entries(pc: &Pc) -> Vec<UserFile> {
+        let stop = AtomicBool::new(false);
+        let answers = Answers::default();
+        let scan = Scan::new(&pc.host, pc.now, &stop, &|_| {}, &answers);
+        std::thread::scope(|threads| {
+            answers.ask(&pc.host, threads);
+            list(&scan)
+        })
+    }
+
+    fn listed(pc: &Pc) -> Vec<PathBuf> {
+        list_entries(pc).into_iter().map(|file| file.path).collect()
+    }
+
+    #[test]
+    fn without_installed_apps_non_system_drives_are_not_listed() {
+        let mut pc = Pc::new();
+        pc.add_drive("Other");
+        pc.file("Other/MyApp/data.bin", 9 * MB, 5);
+        pc.host.installed = None;
+        let files = listed(&pc);
+        let other = pc.path("Other");
+        assert!(!files.iter().any(|path| path.starts_with(&other)), "{files:?}");
+    }
+
+    #[test]
+    fn synced_subfolders_inside_roots_are_not_entered() {
+        let mut pc = Pc::new();
+        pc.add_drive("Other");
+        pc.host.folders.synced.push(pc.path("Other/OneDrive"));
+        pc.host.folders.synced.push(pc.path("home/Documents/Synced"));
+        pc.file("Other/OneDrive/cloud.bin", 9 * MB, 5);
+        pc.file("home/Documents/Synced/cloud.bin", 9 * MB, 5);
+        pc.file("home/Documents/local.bin", 9 * MB, 5);
+        let files = listed(&pc);
+        assert!(files.contains(&pc.path("home/Documents/local.bin")), "{files:?}");
+        assert!(!files.contains(&pc.path("Other/OneDrive/cloud.bin")), "{files:?}");
+        assert!(!files.contains(&pc.path("home/Documents/Synced/cloud.bin")), "{files:?}");
+    }
+
+    #[test]
+    fn non_system_drive_files_use_a_subfolder_as_root() {
+        let mut pc = Pc::new();
+        pc.add_drive("Other");
+        pc.file("Other/Projects/movie.bin", 9 * MB, 5);
+        pc.file("Other/top.bin", 9 * MB, 5);
+        let files = list_entries(&pc);
+        let movie = files.iter().find(|file| file.path.ends_with("movie.bin")).unwrap();
+        assert_eq!(movie.root, pc.path("Other/Projects"));
+        assert!(!files.iter().any(|file| file.path.ends_with("top.bin")));
+    }
 }

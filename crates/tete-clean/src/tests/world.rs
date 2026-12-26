@@ -335,6 +335,7 @@ impl World {
                 .map(|found| found.modified().unwrap().max(found.created().unwrap()))
                 .max()
                 .unwrap(),
+            companion: None,
         }
     }
 

@@ -23,7 +23,7 @@ pub fn recycle(path: &Path, expected: &ExpectedItem) -> Result<TrashRef, TrashEr
         return Err(TrashError::Missing);
     }
     // A short name or a link on the way would make the bin note another place.
-    if !leads_nowhere_else(path) {
+    if !leads_nowhere_else(path) || detour(path) != Some(false) {
         return Err(other("the path leads somewhere else"));
     }
     if identity(path).ok_or(TrashError::Denied)? != expected.identity {
@@ -103,8 +103,16 @@ pub fn purge(item: &TrashRef) -> Result<(), TrashError> {
     let is_folder = fs::symlink_metadata(&literal).map_err(|error| reason(&error))?.is_dir();
     // Links inside are removed as links, never followed. The note goes last:
     // while anything is left, Explorer still shows the item.
-    let removed = if is_folder { fs::remove_dir_all(&literal) } else { fs::remove_file(&literal) };
-    removed.and_then(|()| fs::remove_file(place.note())).map_err(|error| reason(&error))
+    remove_entry(&literal, &place.note(), is_folder)
+}
+
+fn remove_entry(literal: &Path, note: &Path, is_folder: bool) -> Result<(), TrashError> {
+    let removed = if is_folder { fs::remove_dir_all(literal) } else { fs::remove_file(literal) };
+    removed.map_err(|error| reason(&error))?;
+    // The item itself is gone. If removing its note fails, Explorer ignores the
+    // leftover file and nothing of the user's stays.
+    let _ = fs::remove_file(note);
+    Ok(())
 }
 
 pub fn holds(item: &TrashRef) -> Option<bool> {
@@ -234,10 +242,19 @@ fn measure(literal: &Path) -> Result<(u64, u64), TrashError> {
 }
 
 /// Is `path`, or the deepest folder above it that exists, really where the
-/// path says?
+/// path says? Dangling links and unreadable entries fail closed.
 fn leads_nowhere_else(path: &Path) -> bool {
-    let existing = path.ancestors().find(|path| path.exists());
-    existing.is_some_and(|path| real(path).is_some_and(|real| same(&real, path)))
+    for ancestor in path.ancestors() {
+        let Some(literal) = verbatim(ancestor) else {
+            return false;
+        };
+        match exists(&literal) {
+            Ok(true) => return real(ancestor).is_some_and(|real| same(&real, ancestor)),
+            Ok(false) => continue,
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Fails if anything is at `to`. Never copies, never replaces.
@@ -326,5 +343,36 @@ mod tests {
     fn holds_identity_rejects_mismatched_identity_without_reading_bin() {
         let item = TrashRef(r"1|2|C:\$Recycle.Bin\S-1-5-21-1\$RABC.txt|C:\a.txt".to_owned());
         assert_eq!(holds_identity(&item, Identity { volume: 1, file: 3 }), Some(false));
+    }
+
+    #[test]
+    fn leads_nowhere_else_refuses_a_dangling_junction() {
+        use std::process::{Command, Stdio};
+
+        let temp = Temp::new("dangling");
+        let gone = temp.0.join("gone");
+        let link = temp.0.join("link");
+        fs::create_dir(&gone).unwrap();
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &gone])
+            .stdout(Stdio::null())
+            .status();
+        assert!(made.unwrap().success());
+        fs::remove_dir(&gone).unwrap();
+        assert!(!leads_nowhere_else(&link));
+        assert!(!leads_nowhere_else(&link.join("child.tmp")));
+    }
+
+    #[test]
+    fn remove_entry_succeeds_even_if_note_cannot_be_removed() {
+        let temp = Temp::new("remove-note");
+        let item = temp.0.join("$RABC.tmp");
+        let note = temp.0.join("$IABC.tmp");
+        fs::write(&item, "x").unwrap();
+        // A directory cannot be deleted with `remove_file`.
+        fs::create_dir(&note).unwrap();
+        assert_eq!(remove_entry(&item, &note, false), Ok(()));
+        assert!(!item.exists());
     }
 }

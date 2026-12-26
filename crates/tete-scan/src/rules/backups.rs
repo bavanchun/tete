@@ -2,15 +2,19 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::SystemTime;
 
-use tete_core::{Area, Group, Phrase};
+use tete_core::{Area, Companion, Group, Guard, Phrase};
 
 use super::user_files::UserFile;
 use crate::case::{Case, Text};
 use crate::context::Scan;
 use crate::references::Key;
+use crate::words;
 
 const REVIT: [&str; 4] = ["rvt", "rfa", "rte", "rft"];
+const REVIT_OWNERS: [&str; 2] = ["revit.exe", "revitworker.exe"];
+const AUTOCAD_OWNERS: [&str; 3] = ["acad.exe", "acadlt.exe", "accoreconsole.exe"];
 const NUMBER_LENGTH: usize = 4;
 
 pub fn run(scan: &Scan) {
@@ -19,15 +23,16 @@ pub fn run(scan: &Scan) {
     let with_newer_main = |main: fn(&UserFile) -> Option<PathBuf>| {
         files
             .iter()
-            .filter(|file| {
-                main(file)
-                    .and_then(|path| by_path.get(&Key::new(&path)))
-                    .is_some_and(|main| is_newer(main, file))
+            .filter_map(|file| {
+                let main_file = by_path.get(&Key::new(&main(file)?))?;
+                let not_older_than = newer_time(main_file, file)?;
+                let companion = Companion::NewerMain { path: main_file.path.clone(), not_older_than };
+                Some(file.item().with_companion(companion))
             })
-            .map(UserFile::item)
             .collect::<Vec<_>>()
     };
 
+    let revit_closed = scan.closed(&REVIT_OWNERS);
     Case::new(
         "win.revit.backup",
         Area::Autodesk,
@@ -44,8 +49,16 @@ pub fn run(scan: &Scan) {
     )
     .plus(main_is_newer())
     .minus(older_version())
+    .prove(revit_closed, words::is_closed("Revit"), words::is_open("Revit"))
+    .wait_while(
+        revit_closed == Some(false),
+        words::is_open("Revit"),
+        Phrase::new("Đóng Revit rồi bấm R.", "Close Revit, then press R."),
+    )
+    .guard(Guard { owners: REVIT_OWNERS.to_vec(), ..Guard::default() })
     .close(scan, with_newer_main(revit_main));
 
+    let autocad_closed = scan.closed(&AUTOCAD_OWNERS);
     Case::new(
         "win.autocad.backup",
         Area::Autodesk,
@@ -65,6 +78,13 @@ pub fn run(scan: &Scan) {
     )
     .plus(main_is_newer())
     .minus(older_version())
+    .prove(autocad_closed, words::is_closed("AutoCAD"), words::is_open("AutoCAD"))
+    .wait_while(
+        autocad_closed == Some(false),
+        words::is_open("AutoCAD"),
+        Phrase::new("Đóng AutoCAD rồi bấm R.", "Close AutoCAD, then press R."),
+    )
+    .guard(Guard { owners: AUTOCAD_OWNERS.to_vec(), ..Guard::default() })
     .close(scan, with_newer_main(autocad_main));
 }
 
@@ -77,12 +97,9 @@ fn older_version() -> Phrase {
 }
 
 /// An empty main file is a failed save, and then the copy is all there is.
-fn is_newer(main: &UserFile, copy: &UserFile) -> bool {
-    main.entry.bytes > 0
-        && match (main.entry.modified, copy.entry.modified) {
-            (Some(main), Some(copy)) => main >= copy,
-            _ => false,
-        }
+fn newer_time(main: &UserFile, copy: &UserFile) -> Option<SystemTime> {
+    let (main_time, copy_time) = (main.entry.modified?, copy.entry.modified?);
+    (main.entry.bytes > 0 && main_time >= copy_time).then_some(copy_time)
 }
 
 /// `Nhà.0007.rvt` belongs to `Nhà.rvt`.
@@ -152,5 +169,25 @@ mod tests {
         pc.file("home/Desktop/Dầm.bak", 2 * MB, 2);
         let found = pc.scan(Area::Autodesk).rule("win.autocad.backup");
         assert_eq!(found.targets.len(), 1);
+    }
+
+    #[test]
+    fn revit_and_autocad_must_be_closed_for_their_backups() {
+        let mut pc = Pc::new();
+        pc.file("home/Documents/Nhà.rvt", 2 * MB, 1);
+        pc.file("home/Documents/Nhà.0007.rvt", 2 * MB, 3);
+        pc.file("home/Desktop/Móng.dwg", 2 * MB, 1);
+        pc.file("home/Desktop/Móng.bak", 2 * MB, 2);
+        let closed = pc.scan(Area::Autodesk);
+        assert!(closed.rule("win.revit.backup").guard.owners.contains(&"revit.exe"));
+        assert!(closed.rule("win.autocad.backup").guard.owners.contains(&"acad.exe"));
+
+        pc.run("Programs/Autodesk/Revit 2027/Revit.exe");
+        pc.run("Programs/Autodesk/AutoCAD/acad.exe");
+        let open = pc.scan(Area::Autodesk);
+        assert_eq!(open.rule("win.revit.backup").group, Group::Hold);
+        assert_eq!(open.rule("win.autocad.backup").group, Group::Hold);
+        assert!(open.rule("win.revit.backup").targets.is_empty());
+        assert!(open.rule("win.autocad.backup").targets.is_empty());
     }
 }

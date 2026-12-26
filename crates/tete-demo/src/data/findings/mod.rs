@@ -114,6 +114,7 @@ fn targets(folder: &str, items: &[(&str, u64, u64)], newest: SystemTime) -> Vec<
         bytes: mib(n),
         files,
         newest,
+        companion: None,
     };
     items.iter().map(target).collect()
 }

@@ -48,6 +48,7 @@ fn finding(root: &Path, path: &Path) -> Finding {
         bytes: 10,
         files: 1,
         newest: SystemTime::now(),
+        companion: None,
     };
     Finding {
         id: "test:1".into(),

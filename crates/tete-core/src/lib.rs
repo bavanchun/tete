@@ -12,7 +12,7 @@ pub mod startup;
 pub mod text;
 
 pub use drawing::{Drawing, DrawingKind, Image, Sketch};
-pub use finding::{Action, Area, Evidence, Finding, Group, Guard, Part, Target};
+pub use finding::{Action, Area, Companion, Evidence, Finding, Group, Guard, Part, Target};
 pub use host::{ExpectedItem, Host, Identity, Trash, TrashError, TrashRef};
 pub use journal::{Record, RecordKind, RecordState};
 pub use machine::{Battery, Drive, Gpu, Machine, ProcessMemory, Vitals};

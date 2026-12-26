@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tete_core::{Finding, Host, Target, Trash, TrashError, TrashRef};
+use tete_core::{Companion, Finding, Host, Target, Trash, TrashError, TrashRef};
 
 use crate::gate::{Cleared, Gates};
 use crate::journal::{Event, Journal};
+use crate::place::Place;
 use crate::recent;
 use crate::report::{Kept, KeptReason, Outcome, Progress, Report};
 
@@ -64,6 +65,8 @@ struct Run<'a> {
     needed: HashMap<u64, u64>,
     /// Drives whose bin cannot take their share of the run.
     full: HashSet<u64>,
+    /// Companions that already-moved targets rely on; nothing overlapping may go.
+    companions: Vec<Place>,
     record: Option<u64>,
     /// Set once nothing more may be done.
     over: Option<KeptReason>,
@@ -80,6 +83,7 @@ impl<'a> Run<'a> {
             admitted,
             needed: HashMap::new(),
             full: HashSet::new(),
+            companions: Vec::new(),
             record: None,
             over: cleaner.journal.is_read_only().then_some(KeptReason::AnotherInstance),
         };
@@ -145,6 +149,9 @@ impl<'a> Run<'a> {
         if self.full.contains(&target.identity.volume) {
             return Err(KeptReason::TrashFull);
         }
+        if self.relies_on(&target.path) {
+            return Err(KeptReason::Protected);
+        }
         let checked = self.gates.check(&finding.guard, target)?;
         // Reading a large folder takes a while.
         self.may_go_on()?;
@@ -156,7 +163,10 @@ impl<'a> Run<'a> {
         };
         match move_to_trash(&*self.cleaner.trash, cleared) {
             Ok(place) if self.has_arrived(target, &place) => {
-                self.note(Event::Trashed { item, trash_ref: place.0 });
+                if let Some(companion) = &target.companion {
+                    self.companions.push(Place::of(companion_path(companion)));
+                }
+                self.note(Event::Trashed { item, trash_ref: place.0 })?;
                 Ok(checked.bytes())
             }
             // Refused before calling the shell, so nothing was moved even if
@@ -213,16 +223,18 @@ impl<'a> Run<'a> {
     }
 
     fn stays(&mut self, item: u64, reason: KeptReason) -> KeptReason {
-        self.note(Event::Kept { item, reason: reason.code().to_owned() });
+        let _ = self.note(Event::Kept { item, reason: reason.code().to_owned() });
         reason
     }
 
     /// If a result cannot be written, the run ends. The next start finds the
     /// announcement and looks at the disk.
-    fn note(&mut self, event: Event) {
+    fn note(&mut self, event: Event) -> Result<(), KeptReason> {
         if self.cleaner.journal.write(event).is_err() {
             self.over = Some(KeptReason::JournalFailed);
+            return Err(KeptReason::JournalFailed);
         }
+        Ok(())
     }
 
     fn has_arrived(&self, target: &Target, place: &TrashRef) -> bool {
@@ -232,6 +244,17 @@ impl<'a> Run<'a> {
 
     fn is_still_there(&self, target: &Target) -> bool {
         self.cleaner.host.identity(&target.path) == Some(target.identity)
+    }
+
+    fn relies_on(&self, path: &std::path::Path) -> bool {
+        let place = Place::of(path);
+        self.companions.iter().any(|companion| companion.overlaps(&place))
+    }
+}
+
+fn companion_path(companion: &Companion) -> &std::path::Path {
+    match companion {
+        Companion::Unchanged { path, .. } | Companion::NewerMain { path, .. } => path,
     }
 }
 

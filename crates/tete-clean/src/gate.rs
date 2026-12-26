@@ -9,7 +9,7 @@ use std::path::{Component, Path};
 use std::time::{Duration, SystemTime};
 
 use tete_core::host::Process;
-use tete_core::{Action, ExpectedItem, Finding, Guard, Host, Target, Trash};
+use tete_core::{Action, Companion, ExpectedItem, Finding, Guard, Host, Target, Trash};
 
 use crate::place::{Place, fold};
 use crate::plain::{is_plain, is_too_long, literal};
@@ -131,13 +131,14 @@ impl<'a> Gates<'a> {
 
     fn inspect(&self, guard: &Guard, target: &Target) -> Verdict<Tree> {
         exists(&target.path)?;
-        self.is_on_a_fixed_drive(target)?;
+        self.is_on_a_fixed_drive(&target.path)?;
         self.no_detour_on_the_way(target)?;
         is_spelled_as_on_disk(&target.path)?;
         self.is_the_scanned_one(target)?;
         self.owners_are_closed(guard)?;
         self.no_installer_runs(guard)?;
         self.nothing_points_at(guard, target)?;
+        self.companion_holds(target)?;
         let tree = Tree::read(self.host, self.protected()?, &target.path)?;
         has_not_grown(target, &tree)?;
         is_old_enough(guard, &tree)?;
@@ -155,9 +156,9 @@ impl<'a> Gates<'a> {
         ensure(!forbidden, KeptReason::Protected)
     }
 
-    fn is_on_a_fixed_drive(&self, target: &Target) -> Verdict {
+    fn is_on_a_fixed_drive(&self, path: &Path) -> Verdict {
         let drives = self.host.drives();
-        let local = drives.iter().any(|drive| target.path.starts_with(&drive.root));
+        let local = drives.iter().any(|drive| path.starts_with(&drive.root));
         ensure(local, KeptReason::NotLocal)
     }
 
@@ -205,6 +206,36 @@ impl<'a> Gates<'a> {
         let place = Place::of(&target.path);
         let referenced = references.iter().any(|to| to.overlaps(&place));
         ensure(!referenced, KeptReason::Referenced)
+    }
+
+    /// A duplicate needs its kept copy untouched; a backup needs its main file
+    /// still present, non-empty, and at least as new.
+    fn companion_holds(&self, target: &Target) -> Verdict {
+        let Some(companion) = &target.companion else {
+            return Ok(());
+        };
+        let path = match companion {
+            Companion::Unchanged { path, .. } | Companion::NewerMain { path, .. } => path,
+        };
+        ensure(is_plain(path), KeptReason::OddPath)?;
+        exists(path)?;
+        self.is_on_a_fixed_drive(path)?;
+        is_direct(self.host, path.ancestors())?;
+        is_spelled_as_on_disk(path)?;
+        let meta = fs::symlink_metadata(literal(path)).map_err(|_| KeptReason::Unknown)?;
+        ensure(meta.is_file(), KeptReason::Changed)?;
+        let modified = meta.modified().map_err(|_| KeptReason::Unknown)?;
+        let found = self.host.identity(path).ok_or(KeptReason::Unknown)?;
+        ensure(found != target.identity && meta.len() > 0, KeptReason::Changed)?;
+        match companion {
+            Companion::Unchanged { identity, bytes, modified: expected, .. } => ensure(
+                found == *identity && meta.len() == *bytes && modified == *expected,
+                KeptReason::Changed,
+            ),
+            Companion::NewerMain { not_older_than, .. } => {
+                ensure(modified >= *not_older_than, KeptReason::Changed)
+            }
+        }
     }
 
     /// A running program may keep no handle on its own file. If the system

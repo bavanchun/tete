@@ -1,11 +1,13 @@
 //! The way back, and the way out for good.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use tete_core::{RecordKind, RecordState, TrashError};
+use tete_core::{ExpectedItem, Identity, RecordKind, RecordState, Trash, TrashError, TrashRef};
 
-use super::world::{Mood, World, junction};
-use crate::{KeptReason, UndoError};
+use super::world::{FakeTrash, Mood, World, junction};
+use crate::{Cleaner, KeptReason, UndoError};
 
 #[test]
 fn undo_brings_everything_back_once() {
@@ -135,4 +137,132 @@ fn a_second_instance_undoes_and_purges_nothing() {
     assert!(matches!(second.undo(record), Err(UndoError::Journal(_))));
     assert!(matches!(second.purge(record), Err(UndoError::Journal(_))));
     assert!(!file.exists());
+}
+
+#[test]
+fn undo_refuses_a_dangling_junction_on_the_way_back() {
+    let world = World::new("undo-dangling");
+    let file = world.file(r"x\a.tmp");
+    let record = world.run(&[world.finding(&[&file])]).record.unwrap();
+    let gone = world.scratch.path().join("gone");
+    fs::create_dir(&gone).unwrap();
+    fs::remove_dir(world.root.join("x")).unwrap();
+    junction(&world.root.join("x"), &gone);
+    fs::remove_dir(&gone).unwrap();
+
+    let undone = world.cleaner().undo(record).unwrap();
+    assert!(undone.restored.is_empty());
+    assert_eq!(undone.kept.first().map(|k| k.reason), Some(KeptReason::Detour));
+}
+
+struct LockOnOp {
+    inner: Arc<FakeTrash>,
+    journal_path: PathBuf,
+    lock: Mutex<Option<File>>,
+}
+
+impl LockOnOp {
+    fn lock_journal(&self) {
+        let mut slot = self.lock.lock().unwrap();
+        if slot.is_none() {
+            let file = OpenOptions::new().read(true).write(true).open(&self.journal_path).unwrap();
+            file.lock().unwrap();
+            *slot = Some(file);
+        }
+    }
+}
+
+impl Trash for LockOnOp {
+    fn recycle(&self, path: &Path, expected: &ExpectedItem) -> Result<TrashRef, TrashError> {
+        self.inner.recycle(path, expected)
+    }
+    fn restore(&self, item: &TrashRef, original: &Path) -> Result<(), TrashError> {
+        self.inner.restore(item, original)?;
+        self.lock_journal();
+        Ok(())
+    }
+    fn purge(&self, item: &TrashRef) -> Result<(), TrashError> {
+        self.inner.purge(item)?;
+        self.lock_journal();
+        Ok(())
+    }
+    fn holds(&self, item: &TrashRef) -> Option<bool> {
+        self.inner.holds(item)
+    }
+    fn holds_identity(&self, item: &TrashRef, expected: Identity) -> Option<bool> {
+        self.inner.holds_identity(item, expected)
+    }
+    fn room(&self, path: &Path) -> Option<u64> {
+        self.inner.room(path)
+    }
+}
+
+#[test]
+fn undo_and_purge_stop_on_journal_failure() {
+    let world = World::new("undo-journal-stop");
+    let (a, b) = (world.file("a.tmp"), world.file("b.tmp"));
+    let record = world.run(&[world.finding(&[&a, &b])]).record.unwrap();
+    let journal_path = world.scratch.path().join(r"journal\journal.jsonl");
+    let trash = Arc::new(LockOnOp { inner: world.trash.clone(), journal_path, lock: Mutex::new(None) });
+    let cleaner = Cleaner::new(world.host.clone(), trash.clone(), world.journal());
+    let undone = cleaner.undo(record).unwrap();
+    let reasons: Vec<_> = undone.kept.iter().map(|k| k.reason).collect();
+    assert_eq!(reasons, [KeptReason::JournalFailed, KeptReason::Halted]);
+    assert!(!a.exists());
+    drop(trash.lock.lock().unwrap().take());
+
+    let world = World::new("purge-journal-stop");
+    let (c, d) = (world.file("c.tmp"), world.file("d.tmp"));
+    let record = world.run(&[world.finding(&[&c, &d])]).record.unwrap();
+    let journal_path = world.scratch.path().join(r"journal\journal.jsonl");
+    let trash = Arc::new(LockOnOp { inner: world.trash.clone(), journal_path, lock: Mutex::new(None) });
+    let cleaner = Cleaner::new(world.host.clone(), trash.clone(), world.journal());
+    let purged = cleaner.purge(record).unwrap();
+    let reasons: Vec<_> = purged.kept.iter().map(|k| k.reason).collect();
+    assert_eq!(reasons, [KeptReason::JournalFailed, KeptReason::Halted]);
+    assert!(world.scratch.path().join(r"bin\1").exists());
+    drop(trash.lock.lock().unwrap().take());
+}
+
+struct PartialPurgeTrash {
+    inner: Arc<FakeTrash>,
+    bin: PathBuf,
+}
+
+impl Trash for PartialPurgeTrash {
+    fn recycle(&self, path: &Path, expected: &ExpectedItem) -> Result<TrashRef, TrashError> {
+        self.inner.recycle(path, expected)
+    }
+    fn restore(&self, item: &TrashRef, original: &Path) -> Result<(), TrashError> {
+        self.inner.restore(item, original)
+    }
+    fn purge(&self, item: &TrashRef) -> Result<(), TrashError> {
+        fs::remove_file(self.bin.join(&item.0).join("a.tmp")).unwrap();
+        Err(TrashError::Denied)
+    }
+    fn holds(&self, item: &TrashRef) -> Option<bool> {
+        self.inner.holds(item)
+    }
+    fn holds_identity(&self, item: &TrashRef, expected: Identity) -> Option<bool> {
+        self.inner.holds_identity(item, expected)
+    }
+    fn room(&self, path: &Path) -> Option<u64> {
+        self.inner.room(path)
+    }
+}
+
+#[test]
+fn a_failed_directory_purge_is_not_marked_still_trashed() {
+    let world = World::new("partial-purge");
+    world.file(r"junk\a.tmp");
+    world.file(r"junk\b.tmp");
+    let folder = world.root.join("junk");
+    let record = world.run(&[world.finding(&[&folder])]).record.unwrap();
+    let trash =
+        Arc::new(PartialPurgeTrash { inner: world.trash.clone(), bin: world.scratch.path().join("bin") });
+    let journal = world.journal();
+    let cleaner = Cleaner::new(world.host.clone(), trash, journal.clone());
+    let purged = cleaner.purge(record).unwrap();
+    assert_eq!(purged.kept.first().map(|k| k.reason), Some(KeptReason::Unconfirmed));
+    assert_eq!(journal.unsettled().len(), 1);
 }

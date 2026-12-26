@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tete_core::{Action, Area, Evidence, Finding, Group, Guard, Part, Phrase, Target};
+use tete_core::{Action, Area, Companion, Evidence, Finding, Group, Guard, Part, Phrase};
 
 use crate::context::Scan;
 use crate::walk::{Tree, largest};
@@ -22,15 +22,21 @@ pub struct Item {
     pub path: PathBuf,
     pub name: String,
     pub tree: Tree,
+    pub companion: Option<Companion>,
 }
 
 impl Item {
     pub fn new(root: &Path, path: PathBuf, tree: Tree) -> Self {
-        Self { root: root.to_owned(), name: words::file_name(&path), path, tree }
+        Self { root: root.to_owned(), name: words::file_name(&path), path, tree, companion: None }
     }
 
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
+        self
+    }
+
+    pub fn with_companion(mut self, companion: Companion) -> Self {
+        self.companion = Some(companion);
         self
     }
 }
@@ -174,7 +180,10 @@ impl Case {
                 if targets.len() == MOST_TARGETS {
                     break;
                 }
-                let target: Option<Target> = scan.target(&item.root, &item.path, &item.tree);
+                let mut target = scan.target(&item.root, &item.path, &item.tree);
+                if let Some(target) = &mut target {
+                    target.companion = item.companion.clone();
+                }
                 if let Some(target) = target {
                     targets.push(target);
                     kept.push(item);

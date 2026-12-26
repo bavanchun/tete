@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use tete_core::{Area, Group, Phrase};
+use tete_core::{Area, Companion, Group, Phrase};
 
 use super::user_files::{LARGE, UserFile};
 use super::{backups, downloads};
@@ -32,7 +32,15 @@ pub fn run(scan: &Scan) {
     let copies = find(scan, &budget);
     let mut items = Vec::new();
     for group in copies {
-        items.extend(spare(scan, group).into_iter().map(|file| (file.path.parent(), file.item())));
+        let Some((kept, extras)) = spare(scan, group) else {
+            continue;
+        };
+        let Some(companion) = kept_copy(scan, kept) else {
+            continue;
+        };
+        for file in extras {
+            items.push((file.path.parent(), file.item().with_companion(companion.clone())));
+        }
     }
     items.sort_by_key(|(_, item)| std::cmp::Reverse(item.tree.bytes));
     let folder = items.first().and_then(|(folder, _)| folder.to_owned());
@@ -187,9 +195,18 @@ fn contents(scan: &Scan, file: &UserFile, budget: &Budget) -> Option<Sum> {
     unchanged.then(|| hash.finalize().into())
 }
 
-/// Everything but the copy that looks most like the original: in a place where
-/// people file things, not deep down, and the oldest.
-fn spare<'a>(scan: &Scan, mut group: Vec<&'a UserFile>) -> Vec<&'a UserFile> {
+fn kept_copy(scan: &Scan, file: &UserFile) -> Option<Companion> {
+    Some(Companion::Unchanged {
+        path: file.path.clone(),
+        identity: scan.identity(&file.path)?,
+        bytes: file.entry.bytes,
+        modified: file.entry.modified?,
+    })
+}
+
+/// Keeps the copy that looks most like the original (in a place where people
+/// file things, not deep down, and the oldest) and returns the rest.
+fn spare<'a>(scan: &Scan, mut group: Vec<&'a UserFile>) -> Option<(&'a UserFile, Vec<&'a UserFile>)> {
     let folders = &scan.folders;
     let rank = |file: &UserFile| {
         let is_in = |folder: &Option<std::path::PathBuf>| {
@@ -214,7 +231,9 @@ fn spare<'a>(scan: &Scan, mut group: Vec<&'a UserFile>) -> Vec<&'a UserFile> {
             file.path.clone(),
         )
     });
-    group.into_iter().skip(1).collect()
+    let mut copies = group.into_iter();
+    let kept = copies.next()?;
+    Some((kept, copies.collect()))
 }
 
 #[cfg(test)]

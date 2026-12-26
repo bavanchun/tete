@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use tete_core::host::{Folders, InstalledApp, Launch, Process};
-use tete_core::{Action, Drive, Finding, Group, Host, Identity};
+use tete_core::{Action, Companion, Drive, Finding, Group, Host, Identity};
 
 use super::world::{Denied, FakeHost, OWNER, World, age, junction, process, set_times};
 use crate::plain::literal;
@@ -548,4 +548,88 @@ fn reference_at_the_last_moment_stops_with_default_memory() {
     check_last_moment_with_default_memory("mem-reference", KeptReason::Referenced, |host, file| {
         host.set().references = Some(vec![file.to_path_buf()]);
     });
+}
+
+#[test]
+fn a_broken_or_linked_companion_holds_the_target() {
+    let world = World::new("companion");
+    let copy = world.file("copy.tmp");
+    let kept = world.file("kept.tmp");
+    let kept_id = tete_platform::host::SystemHost.identity(&kept).unwrap();
+    let link = world.root.join("link");
+    junction(&link, &world.root);
+    world.settle_down();
+    let kept_mod = fs::symlink_metadata(&kept).unwrap().modified().unwrap();
+    let mut finding = world.finding(&[&copy]);
+
+    let unchanged = |path: PathBuf, identity| {
+        Some(Companion::Unchanged { path, identity, bytes: 10, modified: kept_mod })
+    };
+    finding.targets[0].companion = unchanged(world.root.join("gone.tmp"), kept_id);
+    world.refuses(&finding, KeptReason::Missing);
+
+    finding.targets[0].companion = unchanged(copy.clone(), finding.targets[0].identity);
+    world.refuses(&finding, KeptReason::Changed);
+
+    finding.targets[0].companion = unchanged(kept.clone(), Identity { volume: 0, file: 0 });
+    world.refuses(&finding, KeptReason::Changed);
+
+    finding.targets[0].companion = unchanged(link.join("kept.tmp"), kept_id);
+    world.refuses(&finding, KeptReason::Detour);
+
+    world.host.set().identity.insert(kept.clone(), None);
+    finding.targets[0].companion = unchanged(kept.clone(), kept_id);
+    world.refuses(&finding, KeptReason::Unknown);
+    world.host.set().identity.remove(&kept);
+
+    let future = SystemTime::now() - Duration::from_secs(5 * 86_400);
+    finding.targets[0].companion = Some(Companion::NewerMain { path: kept.clone(), not_older_than: future });
+    world.refuses(&finding, KeptReason::Changed);
+
+    finding.targets[0].companion =
+        Some(Companion::NewerMain { path: link.join("kept.tmp"), not_older_than: kept_mod });
+    world.refuses(&finding, KeptReason::Detour);
+
+    OpenOptions::new().write(true).open(&kept).unwrap().set_len(0).unwrap();
+    finding.targets[0].companion =
+        Some(Companion::NewerMain { path: kept.clone(), not_older_than: kept_mod });
+    world.refuses(&finding, KeptReason::Changed);
+
+    fs::write(&kept, "0123456789").unwrap();
+    age(&kept, 30);
+    let kept_mod = fs::symlink_metadata(&kept).unwrap().modified().unwrap();
+    finding.targets[0].companion =
+        Some(Companion::Unchanged { path: kept, identity: kept_id, bytes: 10, modified: kept_mod });
+    world.accepts(&finding);
+}
+
+#[test]
+fn a_self_main_or_non_local_companion_holds_the_target() {
+    let world = World::new("companion-bounds");
+    let copy = world.file(r"local\copy.tmp");
+    let kept = world.file(r"remote\kept.tmp");
+    let kept_id = tete_platform::host::SystemHost.identity(&kept).unwrap();
+    let copy_mod = fs::symlink_metadata(&copy).unwrap().modified().unwrap();
+    let kept_mod = fs::symlink_metadata(&kept).unwrap().modified().unwrap();
+    let mut finding = world.finding(&[&copy]);
+
+    finding.targets[0].companion =
+        Some(Companion::NewerMain { path: copy.clone(), not_older_than: copy_mod });
+    world.refuses(&finding, KeptReason::Changed);
+
+    let local_drive = tete_core::Drive {
+        name: "local".into(),
+        root: world.root.join("local"),
+        total: 1,
+        free: 1,
+        system: true,
+    };
+    world.host.set().drives = vec![local_drive];
+    finding.targets[0].companion =
+        Some(Companion::NewerMain { path: kept.clone(), not_older_than: kept_mod });
+    world.refuses(&finding, KeptReason::NotLocal);
+
+    finding.targets[0].companion =
+        Some(Companion::Unchanged { path: kept, identity: kept_id, bytes: 10, modified: kept_mod });
+    world.refuses(&finding, KeptReason::NotLocal);
 }

@@ -269,4 +269,48 @@ mod tests {
         assert_eq!(plain(Path::new(r"\\?\C:\a\b")), Some(PathBuf::from(r"C:\a\b")));
         assert_eq!(plain(Path::new(r"\\?\UNC\server\share")), None);
     }
+
+    #[test]
+    fn an_idle_read_only_file_is_not_in_use() {
+        use std::fs;
+
+        struct Cleanup {
+            dir: PathBuf,
+            file: PathBuf,
+        }
+
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                use windows::Win32::Storage::FileSystem::{
+                    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES,
+                    SetFileAttributesW,
+                };
+
+                if let Some(attrs) = attributes(&self.file) {
+                    let path = wide(&self.file);
+                    let next = attrs & !FILE_ATTRIBUTE_READONLY.0;
+                    let next = if next == 0 { FILE_ATTRIBUTE_NORMAL.0 } else { next };
+                    // SAFETY: `path` is null-terminated and outlives the call.
+                    let _ =
+                        unsafe { SetFileAttributesW(PCWSTR(path.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(next)) };
+                }
+                let _ = fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        let dir = real(&std::env::temp_dir()).unwrap().join(format!("tete-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("readonly.tmp");
+        let _cleanup = Cleanup { dir, file: file.clone() };
+        fs::write(&file, "hello").unwrap();
+        let mut perms = fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&file, perms).unwrap();
+
+        let open = OpenOptions::new().read(true).share_mode(SHARE_ALL).open(&file).unwrap();
+        assert_eq!(in_use(&file), Some(true));
+        drop(open);
+        assert_eq!(in_use(&file), Some(false));
+    }
 }

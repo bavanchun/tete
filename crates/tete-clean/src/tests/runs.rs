@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tete_core::{ExpectedItem, Host, Identity, RecordKind, RecordState, Trash, TrashError, TrashRef};
+use tete_core::{
+    Companion, ExpectedItem, Host, Identity, RecordKind, RecordState, Trash, TrashError, TrashRef,
+};
 use tete_platform::host::SystemHost;
 
 use super::world::{FakeTrash, Mood, OWNER, World, process};
@@ -369,4 +371,73 @@ fn a_file_added_inside_a_folder_before_recycle_is_not_taken() {
     assert_eq!(report.items(), 0);
     assert_eq!(report.record, None);
     assert!(late.exists());
+}
+
+#[test]
+fn a_companion_or_its_folder_is_not_moved_in_the_same_run() {
+    for (name, take_folder) in [("direct", false), ("parent", true)] {
+        let world = World::new(name);
+        let a = world.file(r"dup\copy.tmp");
+        let b = world.file(r"keep\original.tmp");
+        let b_id = SystemHost.identity(&b).unwrap();
+        let b_mod = fs::symlink_metadata(&b).unwrap().modified().unwrap();
+        let mut first = world.finding(&[&a]);
+        first.targets[0].companion =
+            Some(Companion::Unchanged { path: b.clone(), identity: b_id, bytes: 10, modified: b_mod });
+        let second_path = if take_folder { world.root.join("keep") } else { b.clone() };
+        let second = world.finding(&[&second_path]);
+        let report = world.run(&[first, second]);
+        assert_eq!(report.items(), 1, "{name}");
+        assert_eq!(report.outcomes[1].kept.len(), 1, "{name}");
+        assert!(b.exists(), "{name}");
+    }
+}
+
+struct LockingTrash {
+    inner: Arc<FakeTrash>,
+    journal_path: PathBuf,
+    lock: Mutex<Option<fs::File>>,
+}
+
+impl Trash for LockingTrash {
+    fn recycle(&self, path: &Path, expected: &ExpectedItem) -> Result<TrashRef, TrashError> {
+        let place = self.inner.recycle(path, expected)?;
+        let file = OpenOptions::new().read(true).write(true).open(&self.journal_path).unwrap();
+        file.lock().unwrap();
+        *self.lock.lock().unwrap() = Some(file);
+        Ok(place)
+    }
+    fn restore(&self, item: &TrashRef, original: &Path) -> Result<(), TrashError> {
+        self.inner.restore(item, original)
+    }
+    fn purge(&self, item: &TrashRef) -> Result<(), TrashError> {
+        self.inner.purge(item)
+    }
+    fn holds(&self, item: &TrashRef) -> Option<bool> {
+        self.inner.holds(item)
+    }
+    fn holds_identity(&self, item: &TrashRef, expected: Identity) -> Option<bool> {
+        self.inner.holds_identity(item, expected)
+    }
+    fn room(&self, path: &Path) -> Option<u64> {
+        self.inner.room(path)
+    }
+}
+
+#[test]
+fn a_journal_failure_after_the_move_is_reported() {
+    let world = World::new("trashed-journal-fail");
+    let file = world.file("a.tmp");
+    let finding = world.finding(&[&file]);
+    let journal_path = world.scratch.path().join(r"journal\journal.jsonl");
+    let trash = Arc::new(LockingTrash { inner: world.trash.clone(), journal_path, lock: Mutex::new(None) });
+    let journal = world.journal();
+    let cleaner = Cleaner::new(world.host.clone(), trash.clone(), journal.clone());
+    let mut news = Vec::new();
+    let report = cleaner.recycle(&[finding], &AtomicBool::new(false), &mut |event| news.push(event));
+    drop(trash.lock.lock().unwrap().take());
+    assert!(!news.iter().any(|event| matches!(event, Progress::Done { .. })));
+    assert_eq!(report.record, None);
+    assert_eq!(report.outcomes[0].kept.first().map(|k| k.reason), Some(KeptReason::JournalFailed));
+    assert_eq!(journal.unsettled().len(), 1);
 }

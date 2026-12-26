@@ -92,6 +92,16 @@ pub struct Part {
     pub bytes: u64,
 }
 
+/// Another file that must still hold before this target may go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Companion {
+    /// A kept copy of a duplicate: same file, same size, same write time.
+    Unchanged { path: PathBuf, identity: Identity, bytes: u64, modified: SystemTime },
+    /// The main drawing or model behind a backup: still there, non-empty, and
+    /// at least as new as the backup.
+    NewerMain { path: PathBuf, not_older_than: SystemTime },
+}
+
 /// One file or folder that would be moved, exactly as it was when scanned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -103,6 +113,8 @@ pub struct Target {
     pub files: u64,
     /// The newest creation or write time anywhere inside.
     pub newest: SystemTime,
+    /// Another file that must still be intact before this target may go.
+    pub companion: Option<Companion>,
 }
 
 /// Conditions that are checked again right before anything is moved.

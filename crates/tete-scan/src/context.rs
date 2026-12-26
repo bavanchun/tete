@@ -171,6 +171,7 @@ impl<'a> Scan<'a> {
             bytes: tree.bytes,
             files: tree.files,
             newest: tree.newest()?,
+            companion: None,
         })
     }
 }

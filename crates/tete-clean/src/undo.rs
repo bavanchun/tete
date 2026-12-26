@@ -8,7 +8,7 @@ use tete_core::{TrashError, TrashRef};
 use crate::cleaner::{Cleaner, refusal};
 use crate::gate::{is_direct, is_missing};
 use crate::journal::{Event, Item, JournalError, Stage};
-use crate::plain::{is_plain, literal};
+use crate::plain::is_plain;
 use crate::report::{Kept, KeptReason};
 
 /// Why nothing at all was undone or purged.
@@ -55,14 +55,22 @@ impl Cleaner {
     pub fn undo(&self, record: u64) -> Result<Undone, UndoError> {
         let _busy = self.busy();
         let mut undone = Undone::default();
+        let mut halted = false;
         // Last in, first out.
         for (item, place) in self.still_trashed(record)?.into_iter().rev() {
+            if halted {
+                undone.kept.push(Kept { path: item.path, reason: KeptReason::Halted });
+                continue;
+            }
             match self.put_back(&item, &place) {
                 Ok(()) => {
                     undone.bytes += item.bytes;
                     undone.restored.push(item.path);
                 }
-                Err(reason) => undone.kept.push(Kept { path: item.path, reason }),
+                Err(reason) => {
+                    halted = matches!(reason, KeptReason::JournalFailed | KeptReason::Unconfirmed);
+                    undone.kept.push(Kept { path: item.path, reason });
+                }
             }
         }
         Ok(undone)
@@ -75,13 +83,21 @@ impl Cleaner {
         let _busy = self.busy();
         let mut purged = Purged::default();
         let mut purge = None;
+        let mut halted = false;
         for (item, place) in self.still_trashed(record)? {
+            if halted {
+                purged.kept.push(Kept { path: item.path, reason: KeptReason::Halted });
+                continue;
+            }
             match self.purge_one(&item, &place, &mut purge) {
                 Ok(()) => {
                     purged.items += 1;
                     purged.bytes += item.bytes;
                 }
-                Err(reason) => purged.kept.push(Kept { path: item.path, reason }),
+                Err(reason) => {
+                    halted = matches!(reason, KeptReason::JournalFailed | KeptReason::Unconfirmed);
+                    purged.kept.push(Kept { path: item.path, reason });
+                }
             }
         }
         Ok(purged)
@@ -128,6 +144,11 @@ impl Cleaner {
         if result.is_ok() && self.trash.holds(place) == Some(false) {
             return self.note(Event::Purged { item: item.seq });
         }
+        // A failed purge of a multi-file folder may have removed part of it.
+        // Leave it unsettled instead of claiming it is still intact in the bin.
+        if result.is_err() && item.files > 1 {
+            return Err(KeptReason::Unconfirmed);
+        }
         self.explain(item, place, result)
     }
 
@@ -170,9 +191,17 @@ impl Cleaner {
         if !is_missing(&item.path).ok_or(KeptReason::Unknown)? {
             return Err(KeptReason::Occupied);
         }
-        // Folders that are gone will be made again.
-        let existing = item.path.ancestors().skip(1).skip_while(|folder| !literal(folder).exists());
-        is_direct(&*self.host, existing)
+        // Folders that are gone will be made again. Dangling links and
+        // unreadable folders must fail closed instead of being skipped.
+        let mut existing = Vec::new();
+        for folder in item.path.ancestors().skip(1) {
+            match is_missing(folder) {
+                Some(true) if existing.is_empty() => continue,
+                Some(false) => existing.push(folder),
+                Some(true) | None => return Err(KeptReason::Unknown),
+            }
+        }
+        is_direct(&*self.host, existing.into_iter())
     }
 
     fn note(&self, event: Event) -> Result<(), KeptReason> {
