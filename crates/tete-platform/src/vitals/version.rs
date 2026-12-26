@@ -35,32 +35,25 @@ mod resource {
     use std::ffi::c_void;
     use std::path::Path;
 
-    use windows::Win32::Storage::FileSystem::{
-        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
-    };
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
     use windows::core::HSTRING;
 
     use super::{VersionInfo, utf16};
 
     /// Language and code page pairs to try when the file does not list its own.
-    const COMMON_TRANSLATIONS: [(u16, u16); 3] =
-        [(0x0409, 0x04B0), (0x0409, 0x04E4), (0x0000, 0x04B0)];
+    const COMMON_TRANSLATIONS: [(u16, u16); 3] = [(0x0409, 0x04B0), (0x0409, 0x04E4), (0x0000, 0x04B0)];
 
     /// `path` must be absolute, or another file of the same name may answer.
     pub fn read(path: &Path) -> Option<VersionInfo> {
         let block = load(path)?;
-        translations(&block)
-            .into_iter()
-            .chain(COMMON_TRANSLATIONS)
-            .find_map(|translation| {
-                let info = VersionInfo {
-                    description: text(&block, translation, "FileDescription"),
-                    product: text(&block, translation, "ProductName"),
-                    company: text(&block, translation, "CompanyName"),
-                };
-                (info.description.is_some() || info.product.is_some() || info.company.is_some())
-                    .then_some(info)
-            })
+        translations(&block).into_iter().chain(COMMON_TRANSLATIONS).find_map(|translation| {
+            let info = VersionInfo {
+                description: text(&block, translation, "FileDescription"),
+                product: text(&block, translation, "ProductName"),
+                company: text(&block, translation, "CompanyName"),
+            };
+            (info.description.is_some() || info.product.is_some() || info.company.is_some()).then_some(info)
+        })
     }
 
     fn load(path: &Path) -> Option<Vec<u8>> {
@@ -84,8 +77,7 @@ mod resource {
         let mut length = 0u32;
         // SAFETY: `block` was filled by `GetFileVersionInfoW`, and the two
         // out pointers are valid for the duration of the call.
-        let found =
-            unsafe { VerQueryValueW(block.as_ptr().cast(), &key, &mut value, &mut length) };
+        let found = unsafe { VerQueryValueW(block.as_ptr().cast(), &key, &mut value, &mut length) };
         let offset = (value as usize).checked_sub(block.as_ptr() as usize)?;
         (found.as_bool() && offset < block.len()).then_some((offset, length as usize))
     }

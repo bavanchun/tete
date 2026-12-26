@@ -9,12 +9,11 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     BHID_Transfer, COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_ACCESSDENIED_READONLY,
-    COPYENGINE_E_PATH_NOT_FOUND_SRC, COPYENGINE_E_PATH_TOO_DEEP_SRC,
-    COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, COPYENGINE_E_RECYCLE_FORCE_NUKE,
-    COPYENGINE_E_RECYCLE_PATH_TOO_LONG, COPYENGINE_E_RECYCLE_SIZE_TOO_BIG,
-    COPYENGINE_E_REQUIRES_ELEVATION, COPYENGINE_E_SHARING_VIOLATION_SRC,
-    FOLDERID_RecycleBinFolder, IShellItem, ITransferSource, KF_FLAG_DEFAULT,
-    SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN_FILESYSPATH, TSF_NORMAL,
+    COPYENGINE_E_PATH_NOT_FOUND_SRC, COPYENGINE_E_PATH_TOO_DEEP_SRC, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND,
+    COPYENGINE_E_RECYCLE_FORCE_NUKE, COPYENGINE_E_RECYCLE_PATH_TOO_LONG, COPYENGINE_E_RECYCLE_SIZE_TOO_BIG,
+    COPYENGINE_E_REQUIRES_ELEVATION, COPYENGINE_E_SHARING_VIOLATION_SRC, FOLDERID_RecycleBinFolder,
+    IShellItem, ITransferSource, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem,
+    SIGDN_FILESYSPATH, TSF_NORMAL,
 };
 use windows::core::{Error, HRESULT, PCWSTR};
 
@@ -38,8 +37,7 @@ fn transfer(path: &Path) -> windows::core::Result<PathBuf> {
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None)?;
         let source: ITransferSource = item.GetParent()?.BindToHandler(None, &BHID_Transfer)?;
-        let bin: IShellItem =
-            SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
+        let bin: IShellItem = SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
         let moved = source.RecycleItem(&item, &bin, TSF_NORMAL.0 as u32)?;
         let name = moved.GetDisplayName(SIGDN_FILESYSPATH)?;
         let place = name.to_string();
@@ -49,10 +47,7 @@ fn transfer(path: &Path) -> windows::core::Result<PathBuf> {
 }
 
 fn reason(error: &Error) -> TrashError {
-    const IN_USE: [HRESULT; 2] = [
-        COPYENGINE_E_SHARING_VIOLATION_SRC,
-        ERROR_SHARING_VIOLATION.to_hresult(),
-    ];
+    const IN_USE: [HRESULT; 2] = [COPYENGINE_E_SHARING_VIOLATION_SRC, ERROR_SHARING_VIOLATION.to_hresult()];
     const DENIED: [HRESULT; 4] = [
         COPYENGINE_E_ACCESS_DENIED_SRC,
         COPYENGINE_E_ACCESSDENIED_READONLY,

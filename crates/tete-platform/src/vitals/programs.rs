@@ -11,13 +11,7 @@ const SHOWN: usize = 10;
 
 /// Processes the Windows kernel runs without a program file of their own.
 /// `svchost.exe` is here in case its file cannot be asked for.
-const KERNEL: [&str; 5] = [
-    "system",
-    "registry",
-    "memory compression",
-    "secure system",
-    "svchost.exe",
-];
+const KERNEL: [&str; 5] = ["system", "registry", "memory compression", "secure system", "svchost.exe"];
 
 /// One running process.
 #[derive(Debug)]
@@ -40,10 +34,7 @@ impl Programs {
         let mut totals: HashMap<String, u64> = HashMap::new();
         for sample in samples {
             let file = sample.image.as_ref().unwrap_or(&sample.exe);
-            let name = self
-                .names
-                .entry(file.clone())
-                .or_insert_with(|| name(sample, system_root.as_deref()));
+            let name = self.names.entry(file.clone()).or_insert_with(|| name(sample, system_root.as_deref()));
             *totals.entry(name.clone()).or_default() += sample.bytes;
         }
         ranked(totals)
@@ -86,10 +77,8 @@ fn within_volume(path: &str) -> &str {
 }
 
 fn ranked(totals: HashMap<String, u64>) -> Vec<ProcessMemory> {
-    let mut programs: Vec<ProcessMemory> = totals
-        .into_iter()
-        .map(|(name, bytes)| ProcessMemory { name, bytes })
-        .collect();
+    let mut programs: Vec<ProcessMemory> =
+        totals.into_iter().map(|(name, bytes)| ProcessMemory { name, bytes }).collect();
     programs.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
     programs.truncate(SHOWN);
     programs
@@ -100,11 +89,7 @@ mod tests {
     use super::*;
 
     fn sample(exe: &str, bytes: u64) -> Sample {
-        Sample {
-            exe: exe.to_owned(),
-            image: None,
-            bytes,
-        }
+        Sample { exe: exe.to_owned(), image: None, bytes }
     }
 
     #[test]
@@ -116,10 +101,8 @@ mod tests {
             sample("System", 5),
         ];
         let largest = Programs::default().largest(&samples);
-        let listed: Vec<(&str, u64)> = largest
-            .iter()
-            .map(|program| (program.name.as_str(), program.bytes))
-            .collect();
+        let listed: Vec<(&str, u64)> =
+            largest.iter().map(|program| (program.name.as_str(), program.bytes)).collect();
         assert_eq!(listed, [("editor", 40), (WINDOWS_SERVICES, 12)]);
     }
 
@@ -139,11 +122,7 @@ mod tests {
         assert!(is_part_of_windows(image, root, microsoft));
         assert!(is_part_of_windows(r"c:\windows\explorer.exe", root, microsoft));
         assert!(!is_part_of_windows(image, root, Some("Realtek Semiconductor")));
-        assert!(!is_part_of_windows(
-            r"C:\Program Files\Microsoft Office\winword.exe",
-            root,
-            microsoft
-        ));
+        assert!(!is_part_of_windows(r"C:\Program Files\Microsoft Office\winword.exe", root, microsoft));
         assert!(!is_part_of_windows(r"C:\WindowsApps\a.exe", root, microsoft));
     }
 }

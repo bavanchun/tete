@@ -10,19 +10,17 @@ use std::path::{Component, Path, PathBuf, Prefix};
 
 use tete_core::Identity;
 use windows::Wdk::Storage::FileSystem::{
-    FileProcessIdsUsingFileInformation, NtQueryInformationFile,
-    RtlSetThreadPlaceholderCompatibilityMode,
+    FileProcessIdsUsingFileInformation, NtQueryInformationFile, RtlSetThreadPlaceholderCompatibilityMode,
 };
 use windows::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE,
-    HANDLE,
+    ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE, HANDLE,
 };
 use windows::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
-    FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA, FileIdInfo, FindClose, FindFirstFileW,
-    GetFileAttributesW, GetFileInformationByHandleEx, INVALID_FILE_ATTRIBUTES, WIN32_FIND_DATAW,
+    DELETE, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA, FileIdInfo,
+    FindClose, FindFirstFileW, GetFileAttributesW, GetFileInformationByHandleEx, INVALID_FILE_ATTRIBUTES,
+    WIN32_FIND_DATAW,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 use windows::core::PCWSTR;
@@ -56,10 +54,7 @@ pub(crate) fn identity_of(file: &File) -> Option<Identity> {
         )
     }
     .ok()?;
-    Some(Identity {
-        volume: info.VolumeSerialNumber,
-        file: u128::from_le_bytes(info.FileId.Identifier),
-    })
+    Some(Identity { volume: info.VolumeSerialNumber, file: u128::from_le_bytes(info.FileId.Identifier) })
 }
 
 /// Two questions, because one is not enough. Asking for `DELETE` without
@@ -179,13 +174,9 @@ pub(crate) fn open(path: &Path, access: u32, share: u32) -> io::Result<File> {
 }
 
 fn is_busy(error: &io::Error) -> bool {
-    [
-        ERROR_SHARING_VIOLATION,
-        ERROR_LOCK_VIOLATION,
-        ERROR_USER_MAPPED_FILE,
-    ]
-    .iter()
-    .any(|code| is_error(error, code.0))
+    [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_USER_MAPPED_FILE]
+        .iter()
+        .any(|code| is_error(error, code.0))
 }
 
 pub(crate) fn is_error(error: &io::Error, code: u32) -> bool {
@@ -275,10 +266,7 @@ mod tests {
 
     #[test]
     fn a_plain_path_has_no_marker() {
-        assert_eq!(
-            plain(Path::new(r"\\?\C:\a\b")),
-            Some(PathBuf::from(r"C:\a\b"))
-        );
+        assert_eq!(plain(Path::new(r"\\?\C:\a\b")), Some(PathBuf::from(r"C:\a\b")));
         assert_eq!(plain(Path::new(r"\\?\UNC\server\share")), None);
     }
 }

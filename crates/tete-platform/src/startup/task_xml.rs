@@ -21,14 +21,10 @@ pub fn read(xml: &str) -> Option<LogonTask> {
     }
     let action = element(xml, "Exec")?;
     Some(LogonTask {
-        one_user: triggers
-            .iter()
-            .all(|trigger| element(trigger, "UserId").is_some()),
+        one_user: triggers.iter().all(|trigger| element(trigger, "UserId").is_some()),
         author: element(xml, "Author").map(decode).unwrap_or_default(),
         program: decode(element(action, "Command")?),
-        arguments: element(action, "Arguments")
-            .map(decode)
-            .unwrap_or_default(),
+        arguments: element(action, "Arguments").map(decode).unwrap_or_default(),
     })
 }
 
@@ -67,17 +63,9 @@ fn elements<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
 
 fn decode(text: &str) -> String {
     // The ampersand goes last, so that nothing is decoded twice.
-    [
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&quot;", "\""),
-        ("&apos;", "'"),
-        ("&amp;", "&"),
-    ]
-    .iter()
-    .fold(text.trim().to_owned(), |text, (entity, plain)| {
-        text.replace(entity, plain)
-    })
+    [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&amp;", "&")]
+        .iter()
+        .fold(text.trim().to_owned(), |text, (entity, plain)| text.replace(entity, plain))
 }
 
 #[cfg(test)]

@@ -11,13 +11,8 @@ pub const GPU_CELSIUS: f32 = 47.0;
 pub const BATTERY_PERCENT: u32 = 87;
 
 /// The programs that hold the most memory, largest first, in MiB.
-pub const PROGRAMS: [(&str, u64); 5] = [
-    ("Revit 2027", 4820),
-    ("Brave", 1930),
-    ("Windows", 1412),
-    ("Zalo", 604),
-    ("NVIDIA Overlay", 451),
-];
+pub const PROGRAMS: [(&str, u64); 5] =
+    [("Revit 2027", 4820), ("Brave", 1930), ("Windows", 1412), ("Zalo", 604), ("NVIDIA Overlay", 451)];
 
 /// One folder in each of these cannot be read.
 pub const UNREADABLE: [Area; 2] = [Area::Temp, Area::WindowsUpdate];

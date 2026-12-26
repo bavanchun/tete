@@ -33,19 +33,13 @@ pub fn recycle(path: &Path) -> Result<TrashRef, TrashError> {
         return Err(TrashError::Refused);
     }
 
-    let address = Address {
-        identity: before,
-        item: shell::recycle(path)?,
-        original: path.to_path_buf(),
-    };
+    let address = Address { identity: before, item: shell::recycle(path)?, original: path.to_path_buf() };
     // The shell reported success. Believe it only after looking.
     let arrived = is_ours(&address) && is_there(&address) == Some(true);
     if !arrived || exists(&literal)? {
         return Err(other("the item could not be found in the Recycle Bin"));
     }
-    address
-        .encode()
-        .ok_or_else(|| other("the path cannot be written down"))
+    address.encode().ok_or_else(|| other("the path cannot be written down"))
 }
 
 pub fn restore(item: &TrashRef, original: &Path) -> Result<(), TrashError> {
@@ -82,19 +76,11 @@ pub fn purge(item: &TrashRef) -> Result<(), TrashError> {
         return Err(other("the item in the Recycle Bin is a link"));
     }
     let literal = verbatim(&address.item).ok_or(TrashError::Refused)?;
-    let is_folder = fs::symlink_metadata(&literal)
-        .map_err(|error| reason(&error))?
-        .is_dir();
+    let is_folder = fs::symlink_metadata(&literal).map_err(|error| reason(&error))?.is_dir();
     // Links inside are removed as links, never followed. The note goes last:
     // while anything is left, Explorer still shows the item.
-    let removed = if is_folder {
-        fs::remove_dir_all(&literal)
-    } else {
-        fs::remove_file(&literal)
-    };
-    removed
-        .and_then(|()| fs::remove_file(place.note()))
-        .map_err(|error| reason(&error))
+    let removed = if is_folder { fs::remove_dir_all(&literal) } else { fs::remove_file(&literal) };
+    removed.and_then(|()| fs::remove_file(place.note())).map_err(|error| reason(&error))
 }
 
 pub fn holds(item: &TrashRef) -> Option<bool> {
@@ -116,11 +102,7 @@ pub fn find(original: &Path, wanted: Identity) -> Result<Option<TrashRef>, Trash
     };
     for entry in entries {
         let entry = entry.map_err(|error| reason(&error))?;
-        let address = Address {
-            identity: wanted,
-            item: entry.path(),
-            original: original.to_path_buf(),
-        };
+        let address = Address { identity: wanted, item: entry.path(), original: original.to_path_buf() };
         // Everything that is not an item, such as the notes, has no place.
         if address.place().is_none() || identity(&address.item) != Some(wanted) {
             continue;
@@ -155,8 +137,7 @@ fn is_ours(address: &Address) -> bool {
             && bin::folder(&address.original).is_some_and(|folder| {
                 let (item, folder) = (address.item.to_str(), folder.to_str());
                 item.zip(folder).is_some_and(|(item, folder)| {
-                    item.to_ascii_lowercase()
-                        .starts_with(&format!("{}\\", folder.to_ascii_lowercase()))
+                    item.to_ascii_lowercase().starts_with(&format!("{}\\", folder.to_ascii_lowercase()))
                 })
             })
     })
@@ -219,13 +200,7 @@ fn rename(from: &Path, to: &Path) -> Result<(), TrashError> {
     let from: PathBuf = verbatim(from).ok_or(TrashError::Refused)?;
     let (from, to) = (wide(&from), wide(to));
     // SAFETY: both strings are null-terminated and outlive the call.
-    let moved = unsafe {
-        MoveFileExW(
-            PCWSTR(from.as_ptr()),
-            PCWSTR(to.as_ptr()),
-            MOVEFILE_WRITE_THROUGH,
-        )
-    };
+    let moved = unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), MOVEFILE_WRITE_THROUGH) };
     moved.map_err(|_| reason(&io::Error::last_os_error()))
 }
 

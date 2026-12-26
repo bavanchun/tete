@@ -3,9 +3,9 @@
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
-    HKEY, KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE,
-    REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegEnumValueW,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ,
+    REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result};
 
@@ -18,8 +18,7 @@ pub struct Value {
 
 impl Value {
     pub fn text(&self) -> Option<String> {
-        (self.kind == REG_SZ || self.kind == REG_EXPAND_SZ)
-            .then(|| crate::vitals::version::utf16(&self.data))
+        (self.kind == REG_SZ || self.kind == REG_EXPAND_SZ).then(|| crate::vitals::version::utf16(&self.data))
     }
 
     pub fn binary(&self) -> Option<&[u8]> {
@@ -34,15 +33,7 @@ impl Key {
         let mut key = HKEY::default();
         // SAFETY: the hive is predefined, the path is terminated, and `key` is
         // a valid place for the answer.
-        let code = unsafe {
-            RegOpenKeyExW(
-                hive,
-                &HSTRING::from(path),
-                None,
-                KEY_READ | view,
-                &mut key,
-            )
-        };
+        let code = unsafe { RegOpenKeyExW(hive, &HSTRING::from(path), None, KEY_READ | view, &mut key) };
         if code == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
@@ -143,21 +134,14 @@ impl Key {
 #[cfg(test)]
 impl Key {
     pub fn set_text(&self, name: &str, text: &str) -> Result<()> {
-        let data: Vec<u8> = text
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect();
+        let data: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
         // SAFETY: the key was opened for writing and the name is terminated.
         unsafe { RegSetValueExW(self.0, &HSTRING::from(name), None, REG_SZ, Some(&data)) }.ok()
     }
 
     pub fn delete_tree(hive: HKEY, path: &str) -> Result<()> {
         // SAFETY: the hive is predefined and the path is terminated.
-        unsafe {
-            windows::Win32::System::Registry::RegDeleteTreeW(hive, &HSTRING::from(path))
-        }
-        .ok()
+        unsafe { windows::Win32::System::Registry::RegDeleteTreeW(hive, &HSTRING::from(path)) }.ok()
     }
 }
 

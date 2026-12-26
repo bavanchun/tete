@@ -103,13 +103,7 @@ fn entries(buffer: &[u64]) -> impl Iterator<Item = Entry> + '_ {
         }
         // SAFETY: a whole entry fits between `offset` and the end of the
         // buffer, and any bit pattern is a valid `Entry`.
-        let entry = unsafe {
-            buffer
-                .as_ptr()
-                .byte_add(offset)
-                .cast::<Entry>()
-                .read_unaligned()
-        };
+        let entry = unsafe { buffer.as_ptr().byte_add(offset).cast::<Entry>().read_unaligned() };
         next = (entry.next_entry_offset != 0).then(|| offset + entry.next_entry_offset as usize);
         Some(entry)
     })
@@ -122,8 +116,7 @@ fn text(name: UNICODE_STRING) -> String {
     }
     // SAFETY: the kernel points the name into the buffer it filled and gives
     // its length in bytes.
-    let units =
-        unsafe { std::slice::from_raw_parts(name.Buffer.0, usize::from(name.Length) / 2) };
+    let units = unsafe { std::slice::from_raw_parts(name.Buffer.0, usize::from(name.Length) / 2) };
     String::from_utf16_lossy(units)
 }
 
@@ -169,13 +162,9 @@ mod tests {
         let own = std::env::current_exe().ok();
         let own = own.and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
         let samples = Processes::default().sample();
-        let listed = samples.and_then(|all| {
-            all.into_iter()
-                .find(|sample| Some(&sample.exe) == own.as_ref())
-        });
-        assert!(listed.is_some_and(|sample| sample.bytes > 0
-            && sample
-                .image
-                .is_some_and(|image| image.ends_with(&sample.exe))));
+        let listed = samples.and_then(|all| all.into_iter().find(|sample| Some(&sample.exe) == own.as_ref()));
+        assert!(listed.is_some_and(
+            |sample| sample.bytes > 0 && sample.image.is_some_and(|image| image.ends_with(&sample.exe))
+        ));
     }
 }

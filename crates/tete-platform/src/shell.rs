@@ -54,11 +54,7 @@ pub fn open(path: &Path) -> Result<(), ShellError> {
 /// Shows a file selected in its folder. A folder is just opened.
 pub fn reveal(path: &Path) -> Result<(), ShellError> {
     check(path)?;
-    if path.is_dir() {
-        system::open(path)
-    } else {
-        system::reveal(path)
-    }
+    if path.is_dir() { system::open(path) } else { system::reveal(path) }
 }
 
 /// Opens a settings page or the Recycle Bin.
@@ -71,11 +67,7 @@ pub fn open_uri(uri: &str) -> Result<(), ShellError> {
 
 /// A relative name could mean something else to the system than it does here.
 fn check(path: &Path) -> Result<(), ShellError> {
-    if path.is_absolute() && path.exists() {
-        Ok(())
-    } else {
-        Err(ShellError::Missing)
-    }
+    if path.is_absolute() && path.exists() { Ok(()) } else { Err(ShellError::Missing) }
 }
 
 fn allowed(uri: &str) -> bool {

@@ -52,17 +52,14 @@ fn settings(root: &Path) -> io::Result<Option<Settings>> {
     let Some(volume) = volume(root) else {
         return Ok(None);
     };
-    let path = format!(
-        r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{volume}"
-    );
+    let path = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{volume}");
     let Some(key) = Key::open(Hive::User, &path)? else {
         return Ok(None);
     };
     let (capacity, nuke) = (key.number("MaxCapacity")?, key.number("NukeOnDelete")?);
-    Ok(capacity.zip(nuke).map(|(capacity, nuke)| Settings {
-        enabled: nuke == 0,
-        capacity: u64::from(capacity) * MEGABYTE,
-    }))
+    Ok(capacity
+        .zip(nuke)
+        .map(|(capacity, nuke)| Settings { enabled: nuke == 0, capacity: u64::from(capacity) * MEGABYTE }))
 }
 
 fn disabled_by_policy() -> io::Result<bool> {
@@ -94,10 +91,7 @@ fn volume(root: &Path) -> Option<String> {
 /// Bytes the current user already has in the bin of this drive.
 fn held(root: &Path) -> Option<u64> {
     let root = wide(root);
-    let mut info = SHQUERYRBINFO {
-        cbSize: size_of::<SHQUERYRBINFO>() as u32,
-        ..Default::default()
-    };
+    let mut info = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
     // SAFETY: the path is null-terminated and `info` carries its own size.
     unsafe { SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &raw mut info) }.ok()?;
     u64::try_from(info.i64Size).ok()

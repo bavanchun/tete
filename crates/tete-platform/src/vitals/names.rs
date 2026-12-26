@@ -29,14 +29,7 @@ const RENAMES: [(&str, &str); 4] = [
 ];
 
 /// Products that are known without the maker's name in front.
-const AUTODESK_PRODUCTS: [&str; 6] = [
-    "Revit",
-    "AutoCAD",
-    "Inventor",
-    "Maya",
-    "3ds Max",
-    "Navisworks",
-];
+const AUTODESK_PRODUCTS: [&str; 6] = ["Revit", "AutoCAD", "Inventor", "Maya", "3ds Max", "Navisworks"];
 
 #[cfg(windows)]
 const COMPANY_SUFFIXES: [&str; 17] = [
@@ -63,15 +56,9 @@ const COMPANY_SUFFIXES: [&str; 17] = [
 pub fn cpu(brand: &str) -> String {
     let clean = without_marks(brand);
     // The graphics part and the clock speed say nothing about the processor.
-    let end = [" w/", " with ", " @", " - "]
-        .iter()
-        .filter_map(|cut| clean.find(cut))
-        .min()
-        .unwrap_or(clean.len());
-    let mut words: Vec<&str> = clean[..end]
-        .split(' ')
-        .filter(|word| !is_cpu_filler(word))
-        .collect();
+    let end =
+        [" w/", " with ", " @", " - "].iter().filter_map(|cut| clean.find(cut)).min().unwrap_or(clean.len());
+    let mut words: Vec<&str> = clean[..end].split(' ').filter(|word| !is_cpu_filler(word)).collect();
     if words.get(1) == Some(&"Gen") {
         words.drain(..2);
     }
@@ -81,25 +68,17 @@ pub fn cpu(brand: &str) -> String {
     {
         words.remove(0);
     }
-    if words.is_empty() {
-        clean
-    } else {
-        words.join(" ")
-    }
+    if words.is_empty() { clean } else { words.join(" ") }
 }
 
 fn is_cpu_filler(word: &str) -> bool {
-    matches!(word, "CPU" | "Processor" | "APU")
-        || word.ends_with("-Core")
-        || word.ends_with("-Cores")
+    matches!(word, "CPU" | "Processor" | "APU") || word.ends_with("-Core") || word.ends_with("-Cores")
 }
 
 fn is_cpu_family(word: &str) -> bool {
-    [
-        "Ryzen", "Athlon", "EPYC", "FX-", "Core", "Xeon", "Pentium", "Celeron", "Atom",
-    ]
-    .iter()
-    .any(|family| word.starts_with(family))
+    ["Ryzen", "Athlon", "EPYC", "FX-", "Core", "Xeon", "Pentium", "Celeron", "Atom"]
+        .iter()
+        .any(|family| word.starts_with(family))
 }
 
 #[cfg(windows)]
@@ -110,27 +89,20 @@ pub fn gpu(model: &str) -> String {
         .split(' ')
         .take_while(|word| *word != "with")
         .filter(|word| {
-            !matches!(
-                *word,
-                "NVIDIA" | "AMD" | "Intel" | "GeForce" | "Laptop" | "GPU" | "Graphics" | "Max-Q"
-            ) && !is_memory_size(word)
+            !matches!(*word, "NVIDIA" | "AMD" | "Intel" | "GeForce" | "Laptop" | "GPU" | "Graphics" | "Max-Q")
+                && !is_memory_size(word)
         })
         .collect();
     let words = match words.as_slice() {
         ["Radeon", rest @ ..] if rest.first() == Some(&"RX") => rest,
         all => all,
     };
-    if words.is_empty() {
-        clean
-    } else {
-        words.join(" ")
-    }
+    if words.is_empty() { clean } else { words.join(" ") }
 }
 
 #[cfg(windows)]
 fn is_memory_size(word: &str) -> bool {
-    word.strip_suffix("GB")
-        .is_some_and(|size| size.parse::<u32>().is_ok())
+    word.strip_suffix("GB").is_some_and(|size| size.parse::<u32>().is_ok())
 }
 
 #[cfg(windows)]
@@ -160,28 +132,20 @@ fn is_arc_card(word: &str) -> bool {
 /// What to call a running or starting program, given its file and what its
 /// maker wrote inside it.
 pub fn program(exe: &str, path: Option<&str>, info: Option<&VersionInfo>) -> String {
-    if let Some((_, name)) = BY_FILE
-        .iter()
-        .find(|(file, _)| exe.eq_ignore_ascii_case(file))
-    {
+    if let Some((_, name)) = BY_FILE.iter().find(|(file, _)| exe.eq_ignore_ascii_case(file)) {
         return (*name).to_owned();
     }
     let name = info.and_then(title).unwrap_or_else(|| stem(exe).to_owned());
-    path.and_then(|path| release_folder(path, &name))
-        .unwrap_or(name)
+    path.and_then(|path| release_folder(path, &name)).unwrap_or(name)
 }
 
 /// The program's own name as written in its file, if it wrote a usable one.
 pub fn title(info: &VersionInfo) -> Option<String> {
-    [&info.description, &info.product]
-        .into_iter()
-        .flatten()
-        .map(|text| tidy(text))
-        .find(|text| {
-            !text.is_empty()
-                && text.chars().count() <= LONGEST_NAME
-                && !text.to_ascii_lowercase().ends_with(".exe")
-        })
+    [&info.description, &info.product].into_iter().flatten().map(|text| tidy(text)).find(|text| {
+        !text.is_empty()
+            && text.chars().count() <= LONGEST_NAME
+            && !text.to_ascii_lowercase().ends_with(".exe")
+    })
 }
 
 fn tidy(text: &str) -> String {
@@ -196,9 +160,7 @@ fn tidy(text: &str) -> String {
         name = shorter.to_owned();
     }
     if let Some(product) = name.strip_prefix("Autodesk ")
-        && AUTODESK_PRODUCTS
-            .iter()
-            .any(|known| product.starts_with(known))
+        && AUTODESK_PRODUCTS.iter().any(|known| product.starts_with(known))
     {
         name = product.to_owned();
     }
@@ -212,8 +174,7 @@ fn tidy(text: &str) -> String {
 fn release_folder(path: &str, name: &str) -> Option<String> {
     let folder = path.rsplit(['\\', '/']).nth(1)?;
     let year = folder.strip_prefix(name)?.strip_prefix(' ')?;
-    let is_year =
-        year.len() == 4 && year.starts_with("20") && year.bytes().all(|byte| byte.is_ascii_digit());
+    let is_year = year.len() == 4 && year.starts_with("20") && year.bytes().all(|byte| byte.is_ascii_digit());
     is_year.then(|| folder.to_owned())
 }
 
@@ -238,11 +199,7 @@ pub fn publisher(company: &str) -> String {
 
 #[cfg(windows)]
 fn is_company_suffix(word: &str) -> bool {
-    let plain: String = word
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
+    let plain: String = word.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     plain.is_empty() || COMPANY_SUFFIXES.contains(&plain.as_str())
 }
 
@@ -260,10 +217,7 @@ mod tests {
     use super::*;
 
     fn described(description: &str) -> VersionInfo {
-        VersionInfo {
-            description: Some(description.to_owned()),
-            ..VersionInfo::default()
-        }
+        VersionInfo { description: Some(description.to_owned()), ..VersionInfo::default() }
     }
 
     #[test]
@@ -320,22 +274,12 @@ mod tests {
             name("IDMan.exe", None, described("Internet Download Manager (IDM)")),
             "Internet Download Manager"
         );
+        assert_eq!(name("acad.exe", None, described("AutoCAD Application")), "AutoCAD");
         assert_eq!(
-            name("acad.exe", None, described("AutoCAD Application")),
-            "AutoCAD"
-        );
-        assert_eq!(
-            name(
-                "AdskAccessService.exe",
-                None,
-                described("Autodesk Desktop Agent")
-            ),
+            name("AdskAccessService.exe", None, described("Autodesk Desktop Agent")),
             "Autodesk Desktop Agent"
         );
-        assert_eq!(
-            name("steamwebhelper.exe", None, described("Steam Client WebHelper")),
-            "Steam"
-        );
+        assert_eq!(name("steamwebhelper.exe", None, described("Steam Client WebHelper")), "Steam");
     }
 
     #[test]
@@ -352,10 +296,7 @@ mod tests {
         let sentence = described("This utility controls special keyboard functions like hotkeys");
         assert_eq!(program("Hotkeys.EXE", None, Some(&sentence)), "Hotkeys");
         assert_eq!(program("crashpad_handler.exe", None, None), "crashpad_handler");
-        let product = VersionInfo {
-            product: Some("Lenovo Hotkeys".to_owned()),
-            ..sentence
-        };
+        let product = VersionInfo { product: Some("Lenovo Hotkeys".to_owned()), ..sentence };
         assert_eq!(program("Hotkeys.exe", None, Some(&product)), "Lenovo Hotkeys");
     }
 

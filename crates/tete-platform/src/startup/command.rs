@@ -36,12 +36,7 @@ pub fn split(line: &str) -> (&str, &str) {
     let end = lower
         .match_indices(".exe")
         .map(|(at, found)| at + found.len())
-        .find(|&end| {
-            lower[end..]
-                .chars()
-                .next()
-                .is_none_or(char::is_whitespace)
-        })
+        .find(|&end| lower[end..].chars().next().is_none_or(char::is_whitespace))
         .or_else(|| line.find(char::is_whitespace))
         .unwrap_or(line.len());
     (&line[..end], line[end..].trim())
@@ -55,25 +50,16 @@ pub fn target<'a>(program: &'a str, arguments: &'a str) -> Target<'a> {
     {
         // The updater that many programs start through. What it says about
         // itself is not about them.
-        return Target {
-            exe: file_name(started),
-            file: None,
-        };
+        return Target { exe: file_name(started), file: None };
     }
     if is("rundll32.exe") {
         let library = library(arguments);
-        return Target {
-            exe: library.map_or("", file_name),
-            file: library,
-        };
+        return Target { exe: library.map_or("", file_name), file: library };
     }
     if HOSTS.iter().any(|host| is(host)) {
         return Target::default();
     }
-    Target {
-        exe,
-        file: Some(program),
-    }
+    Target { exe, file: Some(program) }
 }
 
 /// The word, possibly quoted, that follows `flag`.
@@ -106,10 +92,7 @@ pub fn expand(line: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
     let mut rest = line;
     while let Some((before, after)) = rest.split_once('%') {
         out.push_str(before);
-        match after
-            .split_once('%')
-            .and_then(|(name, tail)| Some((lookup(name)?, tail)))
-        {
+        match after.split_once('%').and_then(|(name, tail)| Some((lookup(name)?, tail))) {
             Some((value, tail)) => {
                 out.push_str(&value);
                 rest = tail;
@@ -138,10 +121,7 @@ mod tests {
 
     #[test]
     fn an_unquoted_path_with_spaces_ends_at_exe() {
-        assert_eq!(
-            split(r"C:\Program Files\A B\a.EXE -min"),
-            (r"C:\Program Files\A B\a.EXE", "-min")
-        );
+        assert_eq!(split(r"C:\Program Files\A B\a.EXE -min"), (r"C:\Program Files\A B\a.EXE", "-min"));
         assert_eq!(split("a.executor -x"), ("a.executor", "-x"));
         assert_eq!(split("tool"), ("tool", ""));
         assert_eq!(split(""), ("", ""));
@@ -150,37 +130,19 @@ mod tests {
     #[test]
     fn launchers_are_looked_through() {
         let updated = target(r"C:\x\Update.exe", r#"--processStart "Chat.exe" -s"#);
-        assert_eq!(
-            updated,
-            Target {
-                exe: "Chat.exe",
-                file: None
-            }
-        );
+        assert_eq!(updated, Target { exe: "Chat.exe", file: None });
         let library = target("rundll32.exe", r"C:\x\Helper.dll,Start");
-        assert_eq!(
-            library,
-            Target {
-                exe: "Helper.dll",
-                file: Some(r"C:\x\Helper.dll")
-            }
-        );
+        assert_eq!(library, Target { exe: "Helper.dll", file: Some(r"C:\x\Helper.dll") });
         assert_eq!(target("cmd.exe", "/c start thing"), Target::default());
         assert_eq!(
             target(r"C:\x\Update.exe", "/silent"),
-            Target {
-                exe: "Update.exe",
-                file: Some(r"C:\x\Update.exe")
-            }
+            Target { exe: "Update.exe", file: Some(r"C:\x\Update.exe") }
         );
     }
 
     #[test]
     fn variables_are_replaced_when_known() {
         let lookup = |name: &str| (name == "windir").then(|| r"C:\Windows".to_owned());
-        assert_eq!(
-            expand(r"%windir%\a.exe %other% 100%", lookup),
-            r"C:\Windows\a.exe %other% 100%"
-        );
+        assert_eq!(expand(r"%windir%\a.exe %other% 100%", lookup), r"C:\Windows\a.exe %other% 100%");
     }
 }

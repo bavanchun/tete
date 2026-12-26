@@ -16,10 +16,7 @@ pub fn parse(bytes: &[u8]) -> Option<Vec<Launch>> {
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
             let (path, at) = line.rsplit_once('|')?;
-            Some(Launch {
-                path: PathBuf::from(path),
-                at: time(at.trim())?,
-            })
+            Some(Launch { path: PathBuf::from(path), at: time(at.trim())? })
         })
         .collect()
 }

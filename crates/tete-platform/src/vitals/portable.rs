@@ -17,10 +17,8 @@ impl Processes {
             self.system = System::new().ok();
         }
         let system = self.system.as_mut()?;
-        let wanted = ProcessRefreshKind::nothing()
-            .with_memory()
-            .with_exe(UpdateKind::OnlyIfNotSet)
-            .without_tasks();
+        let wanted =
+            ProcessRefreshKind::nothing().with_memory().with_exe(UpdateKind::OnlyIfNotSet).without_tasks();
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, wanted);
         Some(
             system

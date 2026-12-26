@@ -54,9 +54,8 @@ fn collect(folder: &ITaskFolder, found: &mut Vec<Task>) {
                 let Ok(inner) = folders.get_Item(&VARIANT::from(index)) else {
                     continue;
                 };
-                let microsofts = inner
-                    .Path()
-                    .is_ok_and(|path| text(&path).eq_ignore_ascii_case(MICROSOFT_FOLDER));
+                let microsofts =
+                    inner.Path().is_ok_and(|path| text(&path).eq_ignore_ascii_case(MICROSOFT_FOLDER));
                 if !microsofts {
                     collect(&inner, found);
                 }
@@ -73,12 +72,7 @@ fn read(task: &IRegisteredTask) -> Option<Task> {
         if logon.author.contains("Microsoft") || name.starts_with("Microsoft") {
             return None;
         }
-        Some(Task {
-            path: text(&task.Path().ok()?),
-            enabled: task.Enabled().ok()?.as_bool(),
-            name,
-            logon,
-        })
+        Some(Task { path: text(&task.Path().ok()?), enabled: task.Enabled().ok()?.as_bool(), name, logon })
     }
 }
 

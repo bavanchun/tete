@@ -25,11 +25,7 @@ pub fn describe(found: Found) -> StartupApp {
     let target = command::target(&found.program, &found.arguments);
     let known = known::find(target.exe, &found.label);
     // Only a full path is asked: a bare name could answer for another file.
-    let info = target
-        .file
-        .map(Path::new)
-        .filter(|file| file.is_absolute())
-        .and_then(version::read);
+    let info = target.file.map(Path::new).filter(|file| file.is_absolute()).and_then(version::read);
     let name = known
         .map(|known| known.name.to_owned())
         .or_else(|| info.as_ref().and_then(names::title))

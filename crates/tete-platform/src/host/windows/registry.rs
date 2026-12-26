@@ -5,13 +5,12 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND,
-    ERROR_SUCCESS, WIN32_ERROR,
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+    WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ,
-    REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW,
-    RegQueryValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
+    REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -175,15 +174,7 @@ fn open(parent: HKEY, path: &OsStr) -> io::Result<Option<Key>> {
     let mut key = HKEY::default();
     // SAFETY: the parent is open or predefined, the path is null-terminated,
     // and `key` is a valid place for the answer.
-    let result = unsafe {
-        RegOpenKeyExW(
-            parent,
-            PCWSTR(path.as_ptr()),
-            None,
-            KEY_READ,
-            &raw mut key,
-        )
-    };
+    let result = unsafe { RegOpenKeyExW(parent, PCWSTR(path.as_ptr()), None, KEY_READ, &raw mut key) };
     match result {
         ERROR_SUCCESS => Ok(Some(Key(key))),
         ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
@@ -202,11 +193,7 @@ fn wide(text: &OsStr) -> Vec<u16> {
 fn decode(kind: REG_VALUE_TYPE, data: &[u8]) -> Value {
     match kind {
         REG_SZ | REG_EXPAND_SZ => Value::Text(
-            units(data)
-                .split(|unit| *unit == 0)
-                .next()
-                .map(OsString::from_wide)
-                .unwrap_or_default(),
+            units(data).split(|unit| *unit == 0).next().map(OsString::from_wide).unwrap_or_default(),
         ),
         // Empty entries are kept. Pending renames give them a meaning.
         REG_MULTI_SZ => {
@@ -220,19 +207,15 @@ fn decode(kind: REG_VALUE_TYPE, data: &[u8]) -> Value {
             }
             Value::List(list)
         }
-        REG_DWORD => data
-            .first_chunk::<4>()
-            .map_or(Value::Other, |bytes| Value::Number(u32::from_le_bytes(*bytes))),
+        REG_DWORD => {
+            data.first_chunk::<4>().map_or(Value::Other, |bytes| Value::Number(u32::from_le_bytes(*bytes)))
+        }
         _ => Value::Other,
     }
 }
 
 fn units(data: &[u8]) -> Vec<u16> {
-    data.as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u16::from_le_bytes(*pair))
-        .collect()
+    data.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect()
 }
 
 #[cfg(test)]

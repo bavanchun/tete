@@ -62,10 +62,7 @@ fn show(reading: &Vitals) {
     println!("gpu {:?}", reading.gpu);
     println!("battery {:?}", reading.battery);
     for drive in &reading.drives {
-        println!(
-            "drive {} total {} free {} system {}",
-            drive.name, drive.total, drive.free, drive.system
-        );
+        println!("drive {} total {} free {} system {}", drive.name, drive.total, drive.free, drive.system);
     }
     for program in &reading.top {
         println!("    {:>9}  {}", size(program.bytes), program.name);

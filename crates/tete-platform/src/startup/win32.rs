@@ -97,11 +97,7 @@ impl Source<'_> {
             arguments,
             enabled,
             scope: if own { Scope::User } else { Scope::Machine },
-            switch: if own && understood {
-                Switch::Here
-            } else {
-                Switch::Settings
-            },
+            switch: if own && understood { Switch::Here } else { Switch::Settings },
         }
     }
 
@@ -136,9 +132,7 @@ impl Source<'_> {
                     return None;
                 }
                 let path = file.path();
-                let is_shortcut = path
-                    .extension()
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("lnk"));
+                let is_shortcut = path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("lnk"));
                 let parts = is_shortcut
                     .then(|| shortcut::read(&path))
                     .flatten()
@@ -162,29 +156,17 @@ pub fn list(places: &Places) -> Vec<StartupApp> {
 }
 
 fn user_entries(places: &Places) -> Vec<Found> {
-    let source = |id, approved| Source {
-        id,
-        hive: HKEY_CURRENT_USER,
-        root: &places.user_root,
-        approved,
-    };
+    let source = |id, approved| Source { id, hive: HKEY_CURRENT_USER, root: &places.user_root, approved };
     let mut found = source(USER_RUN, "Run").run_entries(REG_SAM_FLAGS(0));
     found.extend(source(USER_FOLDER, "StartupFolder").folder_entries(places.user_folder.as_deref()));
     found
 }
 
 fn machine_entries(places: &Places) -> Vec<Found> {
-    let source = |id, approved| Source {
-        id,
-        hive: HKEY_LOCAL_MACHINE,
-        root: "",
-        approved,
-    };
+    let source = |id, approved| Source { id, hive: HKEY_LOCAL_MACHINE, root: "", approved };
     let mut found = source(MACHINE_RUN, "Run").run_entries(KEY_WOW64_64KEY);
     found.extend(source(MACHINE_RUN32, "Run32").run_entries(KEY_WOW64_32KEY));
-    found.extend(
-        source(MACHINE_FOLDER, "StartupFolder").folder_entries(places.common_folder.as_deref()),
-    );
+    found.extend(source(MACHINE_FOLDER, "StartupFolder").folder_entries(places.common_folder.as_deref()));
     found
 }
 
@@ -199,11 +181,7 @@ fn task_entries() -> Vec<Found> {
                 label: task.name,
                 command: command_line(&program, &arguments),
                 enabled: task.enabled,
-                scope: if task.logon.one_user {
-                    Scope::User
-                } else {
-                    Scope::Machine
-                },
+                scope: if task.logon.one_user { Scope::User } else { Scope::Machine },
                 switch: Switch::Settings,
                 program,
                 arguments,
@@ -217,11 +195,7 @@ fn expand(text: &str) -> String {
 }
 
 fn command_line(program: &str, arguments: &str) -> String {
-    if arguments.is_empty() {
-        format!("\"{program}\"")
-    } else {
-        format!("\"{program}\" {arguments}")
-    }
+    if arguments.is_empty() { format!("\"{program}\"") } else { format!("\"{program}\" {arguments}") }
 }
 
 /// Switches one of the user's own entries by writing its record, and only that.
@@ -243,21 +217,14 @@ pub fn set(places: &Places, id: &str, enabled: bool) -> Result<(), StartupError>
         .and_then(|key| key.map_or(Ok(None), |key| key.value(name)))
         .map_err(failed)?;
     let previous = match record {
-        Some(value) => Some(
-            value
-                .binary()
-                .and_then(Approval::read)
-                .ok_or(StartupError::UnknownFormat)?,
-        ),
+        Some(value) => Some(value.binary().and_then(Approval::read).ok_or(StartupError::UnknownFormat)?),
         None => None,
     };
     if previous.is_none_or(Approval::enabled) == enabled {
         return Ok(());
     }
     let value = Approval::switched(previous, enabled, approved::now());
-    Key::create(HKEY_CURRENT_USER, &path)
-        .and_then(|key| key.set_binary(name, &value))
-        .map_err(failed)
+    Key::create(HKEY_CURRENT_USER, &path).and_then(|key| key.set_binary(name, &value)).map_err(failed)
 }
 
 fn has_run_value(places: &Places, name: &str) -> Result<bool, StartupError> {
@@ -271,10 +238,7 @@ fn has_run_value(places: &Places, name: &str) -> Result<bool, StartupError> {
 fn has_file(places: &Places, name: &str) -> bool {
     // A bare file name only, never a way out of the folder.
     Path::new(name).file_name().is_some_and(|file| file == name)
-        && places
-            .user_folder
-            .as_ref()
-            .is_some_and(|folder| folder.join(name).is_file())
+        && places.user_folder.as_ref().is_some_and(|folder| folder.join(name).is_file())
 }
 
 fn failed(error: windows::core::Error) -> StartupError {

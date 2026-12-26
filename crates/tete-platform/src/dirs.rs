@@ -24,16 +24,13 @@ fn base() -> Option<PathBuf> {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn base() -> Option<PathBuf> {
-    absolute("XDG_DATA_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".local").join("share")))
+    absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|home| home.join(".local").join("share")))
 }
 
 /// A folder named by the environment. A relative value would put the files
 /// wherever the program happened to start, so it counts as unknown.
 fn absolute(variable: &str) -> Option<PathBuf> {
-    std::env::var_os(variable)
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
+    std::env::var_os(variable).map(PathBuf::from).filter(|path| path.is_absolute())
 }
 
 #[cfg(test)]

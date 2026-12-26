@@ -9,22 +9,10 @@ use tete_core::host::InstalledApp;
 use super::registry::{Hive, Key};
 
 const UNINSTALL: [(Hive, &str); 4] = [
-    (
-        Hive::Machine,
-        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    ),
-    (
-        Hive::Machine,
-        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-    ),
-    (
-        Hive::User,
-        r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-    ),
-    (
-        Hive::User,
-        r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-    ),
+    (Hive::Machine, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+    (Hive::Machine, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+    (Hive::User, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+    (Hive::User, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
 ];
 
 /// One unreadable entry makes the whole list unknown: it may be the very app
@@ -35,9 +23,7 @@ pub fn installed() -> Option<Vec<InstalledApp>> {
 }
 
 /// Calls `read` for every entry of the four lists.
-pub(super) fn entries<T>(
-    mut read: impl FnMut(&OsString, &Key) -> io::Result<T>,
-) -> io::Result<Vec<T>> {
+pub(super) fn entries<T>(mut read: impl FnMut(&OsString, &Key) -> io::Result<T>) -> io::Result<Vec<T>> {
     let mut found = Vec::new();
     for (hive, path) in UNINSTALL {
         let Some(list) = Key::open(hive, path)? else {
@@ -61,15 +47,10 @@ fn app(id: &OsString, key: &Key) -> io::Result<InstalledApp> {
     let name = text("DisplayName")?;
     let location = text("InstallLocation")?;
     let location = PathBuf::from(location.trim_matches('"'));
-    let part_of_another =
-        key.number("SystemComponent")? == Some(1) || !text("ParentKeyName")?.is_empty();
+    let part_of_another = key.number("SystemComponent")? == Some(1) || !text("ParentKeyName")?.is_empty();
     Ok(InstalledApp {
         hidden: part_of_another || name.is_empty(),
-        name: if name.is_empty() {
-            id.to_string_lossy().into_owned()
-        } else {
-            name
-        },
+        name: if name.is_empty() { id.to_string_lossy().into_owned() } else { name },
         publisher: text("Publisher")?,
         version: text("DisplayVersion")?,
         location: location.is_absolute().then_some(location),

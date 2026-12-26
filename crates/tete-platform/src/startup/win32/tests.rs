@@ -28,16 +28,9 @@ impl Sandbox {
         let key = format!("{PREFIX}{unique}");
         let folder = std::env::temp_dir().join(format!("tete-test-startup-{unique}"));
         std::fs::create_dir(&folder).unwrap();
-        let places = Places {
-            user_root: format!(r"{key}\"),
-            user_folder: Some(folder.clone()),
-            common_folder: None,
-        };
-        Self {
-            key,
-            folder,
-            places,
-        }
+        let places =
+            Places { user_root: format!(r"{key}\"), user_folder: Some(folder.clone()), common_folder: None };
+        Self { key, folder, places }
     }
 
     fn entry(&self, name: &str, line: &str) {
@@ -63,13 +56,7 @@ impl Sandbox {
     }
 
     fn entries(&self) -> Vec<StartupApp> {
-        in_apartment(|| {
-            user_entries(&self.places)
-                .into_iter()
-                .map(entry::describe)
-                .collect()
-        })
-        .unwrap()
+        in_apartment(|| user_entries(&self.places).into_iter().map(entry::describe).collect()).unwrap()
     }
 }
 
@@ -143,10 +130,7 @@ fn a_record_in_an_unknown_form_is_left_alone() {
     let entry = &sandbox.entries()[0];
     assert_eq!(entry.switch, Switch::Settings);
     assert!(!entry.enabled);
-    assert_eq!(
-        set(&sandbox.places, &entry.id, true),
-        Err(StartupError::UnknownFormat)
-    );
+    assert_eq!(set(&sandbox.places, &entry.id, true), Err(StartupError::UnknownFormat));
     assert_eq!(sandbox.recorded("Run", "Sample"), Some(odd.to_vec()));
 }
 
@@ -158,10 +142,7 @@ fn only_the_users_own_existing_entries_are_switched() {
     for id in ["machine-run:x", "machine-run32:x", "task:\\x"] {
         assert_eq!(try_to(id), Err(StartupError::NotSwitchable), "{id}");
     }
-    let inside = format!(
-        r"user-folder:..\{}\tool.cmd",
-        sandbox.folder.file_name().unwrap().display()
-    );
+    let inside = format!(r"user-folder:..\{}\tool.cmd", sandbox.folder.file_name().unwrap().display());
     for id in ["user-run:missing", "user-folder:missing", "nonsense", &inside] {
         assert_eq!(try_to(id), Err(StartupError::NotFound), "{id}");
     }

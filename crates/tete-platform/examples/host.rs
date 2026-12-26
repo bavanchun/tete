@@ -20,27 +20,17 @@ fn main() {
     });
     timed("processes", || {
         let processes = SystemHost.processes();
-        let hidden = processes
-            .iter()
-            .flatten()
-            .filter(|process| process.path.is_none())
-            .count();
+        let hidden = processes.iter().flatten().filter(|process| process.path.is_none()).count();
         format!("{}, without a path: {hidden}", count(&processes))
     });
     timed("installed", || count(&SystemHost.installed()));
     timed("launches", || count(&SystemHost.launches()));
     timed("references", || {
         let references = SystemHost.references();
-        let roots = references
-            .iter()
-            .flatten()
-            .filter(|path| path.parent().is_none())
-            .count();
+        let roots = references.iter().flatten().filter(|path| path.parent().is_none()).count();
         format!("{}, whole drives: {roots}", count(&references))
     });
-    timed("installer busy", || {
-        format!("{:?}", SystemHost.installer_busy())
-    });
+    timed("installer busy", || format!("{:?}", SystemHost.installer_busy()));
 }
 
 fn timed(name: &str, ask: impl Fn() -> String) {
@@ -50,6 +40,5 @@ fn timed(name: &str, ask: impl Fn() -> String) {
 }
 
 fn count<T>(list: &Option<Vec<T>>) -> String {
-    list.as_ref()
-        .map_or("unknown".to_owned(), |list| list.len().to_string())
+    list.as_ref().map_or("unknown".to_owned(), |list| list.len().to_string())
 }

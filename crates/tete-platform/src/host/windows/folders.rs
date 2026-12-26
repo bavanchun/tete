@@ -10,9 +10,9 @@ use tete_core::host::Folders;
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
-    FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
-    FOLDERID_PublicDesktop, FOLDERID_RoamingAppData, FOLDERID_Windows, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_Profile,
+    FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_PublicDesktop,
+    FOLDERID_RoamingAppData, FOLDERID_Windows, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
 };
 use windows::core::{GUID, PCWSTR};
 
@@ -31,13 +31,8 @@ pub fn folders() -> Folders {
         local_data: known(&FOLDERID_LocalAppData),
         roaming_data: known(&FOLDERID_RoamingAppData),
         program_data: known(&FOLDERID_ProgramData),
-        programs: [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86]
-            .into_iter()
-            .filter_map(known)
-            .collect(),
-        system_drive: system
-            .as_ref()
-            .and_then(|path| path.ancestors().last().map(PathBuf::from)),
+        programs: [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86].into_iter().filter_map(known).collect(),
+        system_drive: system.as_ref().and_then(|path| path.ancestors().last().map(PathBuf::from)),
         system,
         desktop: known(&FOLDERID_Desktop),
         documents: known(&FOLDERID_Documents),
@@ -92,11 +87,7 @@ fn synced() -> io::Result<Vec<PathBuf>> {
             }
         }
     }
-    Ok(found
-        .into_iter()
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .collect())
+    Ok(found.into_iter().map(PathBuf::from).filter(|path| path.is_absolute()).collect())
 }
 
 pub fn drives() -> Vec<Drive> {
@@ -119,19 +110,7 @@ fn drive(letter: char, system: Option<&PathBuf>) -> Option<Drive> {
         if GetDriveTypeW(PCWSTR(path.as_ptr())) != DRIVE_FIXED {
             return None;
         }
-        GetDiskFreeSpaceExW(
-            PCWSTR(path.as_ptr()),
-            Some(&raw mut free),
-            Some(&raw mut total),
-            None,
-        )
-        .ok()?;
+        GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&raw mut free), Some(&raw mut total), None).ok()?;
     }
-    Some(Drive {
-        name: letter.to_string(),
-        system: system == Some(&root),
-        root,
-        total,
-        free,
-    })
+    Some(Drive { name: letter.to_string(), system: system == Some(&root), root, total, free })
 }

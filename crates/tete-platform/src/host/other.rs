@@ -10,14 +10,8 @@ use tete_core::host::{Folders, InstalledApp, Launch, Process};
 use tete_core::{Drive, Identity};
 
 pub fn folders() -> Folders {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
-    let inside = |name: &str| {
-        home.as_ref()
-            .map(|home| home.join(name))
-            .filter(|path| path.is_dir())
-    };
+    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|path| path.is_absolute());
+    let inside = |name: &str| home.as_ref().map(|home| home.join(name)).filter(|path| path.is_dir());
     Folders {
         temp: std::env::temp_dir().canonicalize().ok(),
         desktop: inside("Desktop"),
@@ -84,10 +78,7 @@ pub fn installer_busy() -> Option<bool> {
 
 pub fn identity(path: &Path) -> Option<Identity> {
     let found = fs::symlink_metadata(path).ok()?;
-    Some(Identity {
-        volume: found.dev(),
-        file: found.ino().into(),
-    })
+    Some(Identity { volume: found.dev(), file: found.ino().into() })
 }
 
 /// Neither system can tell this without administrator rights.

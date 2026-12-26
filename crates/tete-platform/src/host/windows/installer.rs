@@ -25,10 +25,7 @@ pub fn installer_busy() -> Option<bool> {
     if answers.contains(&Some(true)) {
         return Some(true);
     }
-    answers
-        .iter()
-        .all(|answer| *answer == Some(false))
-        .then_some(false)
+    answers.iter().all(|answer| *answer == Some(false)).then_some(false)
 }
 
 /// Windows Installer holds this mutex while it works. It is only looked at:
@@ -72,19 +69,15 @@ fn is_setup(program: &str) -> bool {
     }
     // `setup`, `vs_setup`, `setup-x64`, `installer`, `uninstall`, but not the
     // permanent services that merely have the word inside, `…installerservice`.
-    name.split(['-', '_', ' ', '.', '(']).any(|word| {
-        ["setup", "install", "installer", "uninstall", "uninstaller"].contains(&word)
-    }) || name.ends_with("setup")
+    name.split(['-', '_', ' ', '.', '('])
+        .any(|word| ["setup", "install", "installer", "uninstall", "uninstaller"].contains(&word))
+        || name.ends_with("setup")
         || name.ends_with("installer")
 }
 
 fn files_pending() -> Option<bool> {
     let folders = folders();
-    let temp = [
-        folders.temp?,
-        folders.system.as_ref()?.join("Temp"),
-        folders.system?.join("SystemTemp"),
-    ];
+    let temp = [folders.temp?, folders.system.as_ref()?.join("Temp"), folders.system?.join("SystemTemp")];
     let pending = pending_renames().ok()?;
     Some(pending.iter().any(|rename| !rename.is_cleanup(&temp)))
 }
@@ -117,10 +110,7 @@ pub(super) fn pending_renames() -> io::Result<Vec<Rename>> {
         return Err(io::ErrorKind::NotFound.into());
     };
     let mut found = Vec::new();
-    for name in [
-        "PendingFileRenameOperations",
-        "PendingFileRenameOperations2",
-    ] {
+    for name in ["PendingFileRenameOperations", "PendingFileRenameOperations2"] {
         match manager.value(name)? {
             Some(Value::List(entries)) => found.extend(renames(&entries)),
             Some(_) => return Err(io::ErrorKind::InvalidData.into()),
@@ -137,10 +127,7 @@ fn renames(entries: &[OsString]) -> Vec<Rename> {
         .filter(|pair| !pair[0].is_empty())
         .map(|pair| Rename {
             from: PathBuf::from(plain(&pair[0])),
-            to: pair
-                .get(1)
-                .filter(|to| !to.is_empty())
-                .map(|to| PathBuf::from(plain(to))),
+            to: pair.get(1).filter(|to| !to.is_empty()).map(|to| PathBuf::from(plain(to))),
         })
         .collect()
 }

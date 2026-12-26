@@ -124,11 +124,7 @@ fn refusals(scratch: &Scratch) {
     assert_eq!(SystemTrash.recycle(&missing), Err(TrashError::Missing));
 
     let held = scratch.file("held.txt", "held");
-    let handle = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(&held)
-        .unwrap();
+    let handle = fs::OpenOptions::new().read(true).share_mode(1).open(&held).unwrap();
     assert_eq!(SystemTrash.recycle(&held), Err(TrashError::InUse));
     drop(handle);
     assert!(held.exists());
@@ -142,10 +138,7 @@ fn refusals(scratch: &Scratch) {
     // Larger than the whole bin. The space is reserved, never written.
     let room = SystemTrash.room(&scratch.0).unwrap();
     let huge = scratch.file("huge.bin", "");
-    let grown = fs::OpenOptions::new()
-        .write(true)
-        .open(&huge)
-        .and_then(|file| file.set_len(room + 1));
+    let grown = fs::OpenOptions::new().write(true).open(&huge).and_then(|file| file.set_len(room + 1));
     if grown.is_ok() {
         assert_eq!(SystemTrash.recycle(&huge), Err(TrashError::Refused));
         assert!(huge.exists());

@@ -38,11 +38,7 @@ impl SystemTrash {
     /// where it went, for example because the power failed.
     ///
     /// `Ok(None)` means that the whole bin was read and it is not there.
-    pub fn find(
-        &self,
-        original: &Path,
-        identity: Identity,
-    ) -> Result<Option<TrashRef>, TrashError> {
+    pub fn find(&self, original: &Path, identity: Identity) -> Result<Option<TrashRef>, TrashError> {
         system::find(original, identity)
     }
 }

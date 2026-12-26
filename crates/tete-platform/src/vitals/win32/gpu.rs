@@ -8,14 +8,12 @@ use std::time::{Duration, Instant};
 
 use tete_core::Gpu;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_DRP_DEVICE_POWER_DATA, CM_DRP_DEVICEDESC, CM_GETIDLIST_FILTER_CLASS,
-    CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Registry_PropertyW, CM_Get_Device_ID_List_SizeW,
-    CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
+    CM_DRP_DEVICE_POWER_DATA, CM_DRP_DEVICEDESC, CM_GETIDLIST_FILTER_CLASS, CM_GETIDLIST_FILTER_PRESENT,
+    CM_Get_DevNode_Registry_PropertyW, CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW,
+    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
 };
 use windows::Win32::Foundation::HMODULE;
-use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Power::{
     CM_POWER_DATA, PowerDeviceD0, PowerDeviceD1, PowerDeviceD2, PowerDeviceD3,
 };
@@ -43,23 +41,14 @@ impl Adapter {
         let vendor = vendor(instance)?;
         let mut node = 0;
         // SAFETY: the id is a terminated string and `node` outlives the call.
-        let found = unsafe {
-            CM_Locate_DevNodeW(
-                &mut node,
-                &HSTRING::from(instance),
-                CM_LOCATE_DEVNODE_NORMAL,
-            )
-        };
+        let found =
+            unsafe { CM_Locate_DevNodeW(&mut node, &HSTRING::from(instance), CM_LOCATE_DEVNODE_NORMAL) };
         if found != CR_SUCCESS {
             return None;
         }
         let mut bytes = [0u8; 512];
         let length = property(node, CM_DRP_DEVICEDESC, &mut bytes)?;
-        Some(Self {
-            vendor,
-            model: version::utf16(bytes.get(..length)?),
-            node,
-        })
+        Some(Self { vendor, model: version::utf16(bytes.get(..length)?), node })
     }
 
     /// Is the card switched on? `None` when the system does not say.
@@ -71,18 +60,13 @@ impl Adapter {
         if state == PowerDeviceD0.0 {
             Some(true)
         } else {
-            [PowerDeviceD1.0, PowerDeviceD2.0, PowerDeviceD3.0]
-                .contains(&state)
-                .then_some(false)
+            [PowerDeviceD1.0, PowerDeviceD2.0, PowerDeviceD3.0].contains(&state).then_some(false)
         }
     }
 }
 
 pub fn adapters() -> Vec<Adapter> {
-    instances()
-        .iter()
-        .filter_map(|instance| Adapter::open(instance))
-        .collect()
+    instances().iter().filter_map(|instance| Adapter::open(instance)).collect()
 }
 
 fn instances() -> Vec<String> {
@@ -97,10 +81,7 @@ fn instances() -> Vec<String> {
     if unsafe { CM_Get_Device_ID_ListW(DISPLAY_CLASS, &mut list, flags) } != CR_SUCCESS {
         return Vec::new();
     }
-    list.split(|&unit| unit == 0)
-        .filter(|id| !id.is_empty())
-        .map(String::from_utf16_lossy)
-        .collect()
+    list.split(|&unit| unit == 0).filter(|id| !id.is_empty()).map(String::from_utf16_lossy).collect()
 }
 
 /// `PCI\VEN_10DE&DEV_…` → `0x10DE`.
@@ -137,9 +118,7 @@ pub struct GpuMeter {
 impl GpuMeter {
     pub fn new() -> Self {
         Self {
-            card: adapters()
-                .into_iter()
-                .find(|adapter| adapter.vendor == names::NVIDIA),
+            card: adapters().into_iter().find(|adapter| adapter.vendor == names::NVIDIA),
             nvml: OnceCell::new(),
             last: None,
             due: None,
@@ -151,10 +130,7 @@ impl GpuMeter {
         // so without knowing its state the answer is "unknown".
         if !self.card.as_ref()?.powered()? {
             self.due = None;
-            return Some(Gpu {
-                load: 0.0,
-                celsius: None,
-            });
+            return Some(Gpu { load: 0.0, celsius: None });
         }
         if self.due.is_none_or(|due| Instant::now() >= due) {
             let nvml = self.nvml.get_or_init(Nvml::load);
@@ -192,8 +168,7 @@ impl Nvml {
     fn load() -> Option<Self> {
         // SAFETY: only the system folder is searched, so no other file of this
         // name can be picked up. The library stays loaded until the program ends.
-        let library =
-            unsafe { LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?;
+        let library = unsafe { LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?;
         // SAFETY: each type is the signature that NVML's header gives the name,
         // and every out pointer is valid for its call.
         unsafe {
@@ -206,11 +181,7 @@ impl Nvml {
                 return None;
             }
             let mut card = std::ptr::null_mut();
-            (open(0, &mut card) == SUCCESS).then_some(Self {
-                card,
-                utilization,
-                temperature,
-            })
+            (open(0, &mut card) == SUCCESS).then_some(Self { card, utilization, temperature })
         }
     }
 
@@ -223,10 +194,7 @@ impl Nvml {
         let mut degrees = 0;
         // SAFETY: as above.
         let measured = unsafe { (self.temperature)(self.card, GPU_SENSOR, &mut degrees) };
-        Some(Gpu {
-            load: rates.gpu as f32,
-            celsius: (measured == SUCCESS).then_some(degrees as f32),
-        })
+        Some(Gpu { load: rates.gpu as f32, celsius: (measured == SUCCESS).then_some(degrees as f32) })
     }
 }
 

@@ -36,11 +36,7 @@ impl Drop for Scratch {
 }
 
 fn junction(at: &Path, to: &Path) {
-    let done = Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .args([at, to])
-        .stdout(Stdio::null())
-        .status();
+    let done = Command::new("cmd").args(["/c", "mklink", "/J"]).args([at, to]).stdout(Stdio::null()).status();
     assert!(done.unwrap().success());
 }
 

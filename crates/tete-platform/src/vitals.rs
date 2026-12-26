@@ -17,9 +17,7 @@ use win32 as system;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sysinfo::{
-    CpuRefreshKind, MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind, RefreshKind, System,
-};
+use sysinfo::{CpuRefreshKind, MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind, RefreshKind, System};
 use tete_core::{Battery, Drive, Host, Machine, ProcessMemory, Vitals};
 
 use crate::host::SystemHost;
@@ -35,9 +33,7 @@ const BATTERY_EVERY: Duration = Duration::from_secs(5);
 pub fn machine() -> Machine {
     Machine {
         name: System::host_name().unwrap_or_default(),
-        cpu: processor()
-            .map(|brand| names::cpu(&brand))
-            .unwrap_or_default(),
+        cpu: processor().map(|brand| names::cpu(&brand)).unwrap_or_default(),
         gpu: system::card_name(),
     }
 }
@@ -78,11 +74,7 @@ impl Meter {
     pub fn read(&mut self) -> Vitals {
         let cpu = self.load.processor();
         let (memory_used, memory_total) = self.load.memory();
-        let Self {
-            processes,
-            programs,
-            ..
-        } = self;
+        let Self { processes, programs, .. } = self;
         Vitals {
             cpu,
             memory_used,
@@ -90,11 +82,7 @@ impl Meter {
             gpu: self.gpu.read(),
             battery: self.battery.get(|| Some(system::battery())),
             drives: self.drives.get(|| Some(SystemHost.drives())),
-            top: self.top.get(|| {
-                processes
-                    .sample()
-                    .map(|samples| programs.largest(&samples))
-            }),
+            top: self.top.get(|| processes.sample().map(|samples| programs.largest(&samples))),
         }
     }
 }
@@ -120,11 +108,7 @@ impl Load {
         if let Some(system) = &mut system {
             system.refresh_cpu_usage();
         }
-        Self {
-            system,
-            sampled: Instant::now(),
-            last: None,
-        }
+        Self { system, sampled: Instant::now(), last: None }
     }
 
     fn processor(&mut self) -> f32 {
@@ -166,11 +150,7 @@ struct Paced<T> {
 
 impl<T: Clone + Default> Paced<T> {
     fn new(every: Duration) -> Self {
-        Self {
-            every,
-            asked: None,
-            value: T::default(),
-        }
+        Self { every, asked: None, value: T::default() }
     }
 
     /// An answer of `None` keeps the value from before.

@@ -22,30 +22,12 @@ const PRODUCTS: [(Hive, &str); 4] = [
 ];
 
 const RUN: [(Hive, &str); 6] = [
-    (
-        Hive::Machine,
-        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
-    ),
-    (
-        Hive::Machine,
-        r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
-    ),
-    (
-        Hive::Machine,
-        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
-    ),
-    (
-        Hive::Machine,
-        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce",
-    ),
-    (
-        Hive::User,
-        r"Software\Microsoft\Windows\CurrentVersion\Run",
-    ),
-    (
-        Hive::User,
-        r"Software\Microsoft\Windows\CurrentVersion\RunOnce",
-    ),
+    (Hive::Machine, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
+    (Hive::Machine, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
+    (Hive::Machine, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"),
+    (Hive::Machine, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce"),
+    (Hive::User, r"Software\Microsoft\Windows\CurrentVersion\Run"),
+    (Hive::User, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
 ];
 
 pub fn references() -> Option<Vec<PathBuf>> {
@@ -149,14 +131,7 @@ fn texts(values: Vec<Value>) -> impl Iterator<Item = OsString> {
 }
 
 fn paths(texts: impl IntoIterator<Item = OsString>) -> Vec<PathBuf> {
-    let variable = |name: &str| {
-        std::env::var_os(name)
-            .as_deref()
-            .map(OsStr::to_string_lossy)
-            .map(String::from)
-    };
-    texts
-        .into_iter()
-        .flat_map(|text| paths_in(&text.to_string_lossy(), variable))
-        .collect()
+    let variable =
+        |name: &str| std::env::var_os(name).as_deref().map(OsStr::to_string_lossy).map(String::from);
+    texts.into_iter().flat_map(|text| paths_in(&text.to_string_lossy(), variable)).collect()
 }

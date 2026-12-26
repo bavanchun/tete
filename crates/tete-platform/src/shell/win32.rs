@@ -54,9 +54,7 @@ fn execute(target: &HSTRING) -> Result<(), ShellError> {
     })
 }
 
-fn shell_thread(
-    work: impl FnOnce() -> Result<(), ShellError> + Send,
-) -> Result<(), ShellError> {
+fn shell_thread(work: impl FnOnce() -> Result<(), ShellError> + Send) -> Result<(), ShellError> {
     in_apartment(work).unwrap_or_else(|| Err(ShellError::Failed("no shell thread".to_owned())))
 }
 

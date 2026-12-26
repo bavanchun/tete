@@ -72,9 +72,7 @@ fn expand(text: &str, variable: &impl Fn(&str) -> Option<String>) -> String {
     while let Some(start) = rest.find('%') {
         let (before, after) = rest.split_at(start);
         out.push_str(before);
-        let value = after[1..]
-            .find('%')
-            .and_then(|end| Some((variable(&after[1..=end])?, end + 2)));
+        let value = after[1..].find('%').and_then(|end| Some((variable(&after[1..=end])?, end + 2)));
         match value {
             Some((value, used)) => {
                 out.push_str(&value);
@@ -99,10 +97,7 @@ mod tests {
             "systemroot" => Some(r"C:\Windows".to_owned()),
             _ => None,
         };
-        paths_in(text, variable)
-            .into_iter()
-            .map(|path| path.display().to_string())
-            .collect()
+        paths_in(text, variable).into_iter().map(|path| path.display().to_string()).collect()
     }
 
     #[test]

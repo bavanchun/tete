@@ -34,10 +34,7 @@ fn battery_from(flag: u8, percent: u8) -> Option<Battery> {
     if flag == UNKNOWN || flag & NO_BATTERY != 0 || percent > 100 {
         return None;
     }
-    Some(Battery {
-        percent,
-        charging: flag & CHARGING != 0,
-    })
+    Some(Battery { percent, charging: flag & CHARGING != 0 })
 }
 
 #[cfg(test)]
@@ -46,15 +43,9 @@ mod tests {
 
     #[test]
     fn a_battery_is_reported_only_when_there_is_one() {
-        let full = Some(Battery {
-            percent: 100,
-            charging: false,
-        });
+        let full = Some(Battery { percent: 100, charging: false });
         assert_eq!(battery_from(1, 100), full);
-        let filling = Some(Battery {
-            percent: 40,
-            charging: true,
-        });
+        let filling = Some(Battery { percent: 40, charging: true });
         assert_eq!(battery_from(8, 40), filling);
         assert_eq!(battery_from(128, 255), None);
         assert_eq!(battery_from(255, 255), None);
