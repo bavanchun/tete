@@ -1,0 +1,22 @@
+[package]
+name = "tete-scan"
+description = "Finds what could be cleared, and says why"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tete-core.workspace = true
+chrono.workspace = true
+cfb = "0.17"
+sha2 = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+tete-platform.workspace = true
