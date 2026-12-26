@@ -6,7 +6,7 @@ use std::thread;
 
 use tete_app::Msg;
 use tete_core::host::Folders;
-use tete_core::{Drive, DrawingKind, Host};
+use tete_core::{DrawingKind, Drive, Host};
 use tete_drawings::{Root, find, fit, preview, sketch};
 
 use super::Outbox;

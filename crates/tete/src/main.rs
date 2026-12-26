@@ -2,6 +2,7 @@
 
 mod args;
 mod config;
+mod pc;
 mod runtime;
 mod terminal;
 mod timings;
@@ -14,8 +15,11 @@ use std::time::Instant;
 
 use tete_app::{Cmd, Msg, Options, Settings};
 use tete_demo::Demo;
+use tete_platform::dirs;
 
 use args::{Args, Look, Mode};
+use config::Config;
+use pc::Pc;
 use runtime::{Backend, Event, Runtime};
 use terminal::{CellSize, Pixels, Session};
 use timings::Timings;
@@ -49,17 +53,27 @@ fn run(args: &Args, launched: Instant) -> io::Result<Timings> {
     if !stdin().is_terminal() || !stdout().is_terminal() {
         return Err(io::Error::other("Tê Tê needs a terminal window"));
     }
+    let (out, events) = channel();
+    // Opened before the terminal changes, so that a failure can be read.
+    let (mut backend, stored): (Box<dyn Backend>, Settings) = if args.demo {
+        let demo = Demo::new(messages(out.clone()));
+        (Box::new(Invented(demo)), Settings { pins: Demo::pins(), ..Settings::default() })
+    } else {
+        let folder = dirs::data().ok_or_else(|| io::Error::other("there is no folder for Tê Tê's files"))?;
+        let config = Config::new(folder.clone());
+        let stored = config.load();
+        (Box::new(Pc::new(out.clone(), Config::new(folder))?), stored)
+    };
     let session = Session::start()?;
     let pixels = match args.look {
         Some(Look::Pictures) => Pixels::Sixel(CellSize { width: 10, height: 20 }),
         Some(Look::Characters) => Pixels::Blocks,
         None => terminal::probe()?,
     };
-    let (out, events) = channel();
-    runtime::listen(out.clone());
-    let mut backend = Invented(Demo::new(messages(out)));
-    let options = Options { settings: settings(args, Settings { pins: Demo::pins(), ..Settings::default() }), demo: args.demo, calm: false };
-    let timings = Runtime::new(options, pixels, launched).run(&events, &mut backend);
+    // After the terminal was asked about itself: both read from it.
+    runtime::listen(out);
+    let options = Options { settings: settings(args, stored), demo: args.demo, calm: false };
+    let timings = Runtime::new(options, pixels, launched).run(&events, backend.as_mut());
     drop(session);
     timings
 }

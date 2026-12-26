@@ -42,6 +42,7 @@ impl Address {
         (parts.next().is_none() && Place::of(address.item.to_str()?).is_some()).then_some(address)
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn place(&self) -> Option<Place<'_>> {
         Place::of(self.item.to_str()?)
     }
@@ -72,11 +73,7 @@ impl<'a> Place<'a> {
             && bin.eq_ignore_ascii_case("$Recycle.Bin")
             && user.starts_with("S-1-")
             && is_plain)
-            .then(|| Self {
-                user,
-                folder: &item[..item.len() - name.len() - 1],
-                tail,
-            })
+            .then(|| Self { user, folder: &item[..item.len() - name.len() - 1], tail })
     }
 
     /// The small file beside the item that tells where it came from.
@@ -93,10 +90,7 @@ mod tests {
 
     fn address(item: &str) -> Address {
         Address {
-            identity: Identity {
-                volume: 0xabc,
-                file: u128::MAX,
-            },
+            identity: Identity { volume: 0xabc, file: u128::MAX },
             item: PathBuf::from(item),
             original: PathBuf::from("D:\\Đồ án\\a.txt"),
         }
@@ -112,10 +106,7 @@ mod tests {
     fn the_note_lies_beside_the_item() {
         let place = Place::of(ITEM).unwrap();
         assert_eq!(place.user, "S-1-5-21-1");
-        assert_eq!(
-            place.note(),
-            PathBuf::from(r"C:\$Recycle.Bin\S-1-5-21-1\$IABC123.txt")
-        );
+        assert_eq!(place.note(), PathBuf::from(r"C:\$Recycle.Bin\S-1-5-21-1\$IABC123.txt"));
     }
 
     #[test]

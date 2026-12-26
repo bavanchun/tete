@@ -8,6 +8,7 @@ mod keeper;
 mod scanner;
 mod words;
 
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -52,16 +53,18 @@ pub struct Pc {
 }
 
 impl Pc {
-    pub fn new(out: Sender<Event>, config: Config) -> Self {
+    /// Fails if the journal cannot be opened.
+    pub fn new(out: Sender<Event>, config: Config) -> io::Result<Self> {
         let out = Outbox(out);
         let host = Arc::new(SystemHost);
+        let keeper = Keeper::new(host.clone(), out.clone(), config)?;
         watch(out.clone());
-        Self {
+        Ok(Self {
             scanner: Scanner::new(host.clone(), out.clone()),
-            drawings: Drawings::new(host.clone(), out.clone()),
-            keeper: Keeper::new(host, out.clone(), config),
+            drawings: Drawings::new(host, out.clone()),
+            keeper,
             out,
-        }
+        })
     }
 
     fn open(&self, path: &Path) {

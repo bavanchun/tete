@@ -29,7 +29,7 @@ impl Cleaner {
     }
 
     /// Asks the system anew for every single target.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn without_memory(mut self) -> Self {
         self.limit = Duration::ZERO;
         self

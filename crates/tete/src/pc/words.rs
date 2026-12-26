@@ -27,7 +27,9 @@ pub fn kept(reason: KeptReason) -> Phrase {
         R::Denied => ("Windows không cho phép", "Windows did not allow it"),
         R::Unknown => ("có điều chưa kiểm tra được", "one check could not be answered"),
         R::Stopped => ("bạn đã dừng trước khi tới lượt", "you stopped before its turn"),
-        R::JournalFailed => ("không ghi được lịch sử nên đã dừng", "the log could not be written, so it stopped"),
+        R::JournalFailed => {
+            ("không ghi được lịch sử nên đã dừng", "the log could not be written, so it stopped")
+        }
         R::AnotherInstance => ("một cửa sổ Tê Tê khác đang mở", "another Tê Tê window is open"),
         R::Unconfirmed => ("chưa xác nhận được là đã vào Thùng rác", "its move could not be confirmed"),
         R::Halted => ("đã dừng vì mục trước đó gặp trục trặc", "stopped after trouble with an earlier item"),
