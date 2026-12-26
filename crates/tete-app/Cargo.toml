@@ -1,0 +1,23 @@
+[package]
+name = "tete-app"
+description = "The interface of Tê Tê: state, screens, dialogs and input"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tete-core.workspace = true
+tete-scene.workspace = true
+tete-ui.workspace = true
+chrono.workspace = true
+unicode-normalization = "0.1.26"
+
+[dev-dependencies]
+ab_glyph = "0.2.33"
+png = "0.18"
