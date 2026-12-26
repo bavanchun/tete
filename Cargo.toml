@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-only"
+repository = "https://github.com/bavanchun/tete"
+publish = false
+
+[workspace.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tete-core = { path = "crates/tete-core" }
+tete-platform = { path = "crates/tete-platform" }
+tete-scan = { path = "crates/tete-scan" }
+tete-clean = { path = "crates/tete-clean" }
+tete-drawings = { path = "crates/tete-drawings" }
+tete-ui = { path = "crates/tete-ui" }
+tete-scene = { path = "crates/tete-scene" }
+tete-app = { path = "crates/tete-app" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
