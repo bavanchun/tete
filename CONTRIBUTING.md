@@ -23,7 +23,7 @@ When two of them pull in different directions, the higher one wins.
 - **Handle errors or pass them up.** No `unwrap`, `expect` or `panic!` outside tests.
 - **No quick hacks.** No magic numbers, no sleeping until an error goes away, no silenced warnings.
 - **Keep `unsafe` in the platform layer,** in small blocks, each with a `SAFETY` comment.
-- **All visible text goes through the translation files,** in both English and Vietnamese.
+- **All visible text exists in English and Vietnamese,** written side by side, so that a missing translation does not compile.
 
 ## Deleting files
 
@@ -41,7 +41,7 @@ When two of them pull in different directions, the higher one wins.
 
 ## Before opening a pull request
 
-Once there is Rust code, these four commands must pass. CI runs exactly the same four.
+These four commands must pass. CI runs the same ones.
 
 ```sh
 cargo fmt --all --check
