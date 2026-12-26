@@ -1,0 +1,18 @@
+[package]
+name = "tete-scene"
+description = "The moonlit lake that shows how the PC is doing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tete-ui.workspace = true
+
+[dev-dependencies]
+png = "0.18"
