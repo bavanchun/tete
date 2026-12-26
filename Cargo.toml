@@ -19,6 +19,7 @@ tete-clean = { path = "crates/tete-clean" }
 tete-drawings = { path = "crates/tete-drawings" }
 tete-ui = { path = "crates/tete-ui" }
 tete-scene = { path = "crates/tete-scene" }
+tete-demo = { path = "crates/tete-demo" }
 tete-app = { path = "crates/tete-app" }
 
 [workspace.lints.rust]
