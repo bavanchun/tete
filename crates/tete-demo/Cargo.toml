@@ -1,0 +1,20 @@
+[package]
+name = "tete-demo"
+description = "An invented PC, for trying Tê Tê without touching a real one"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tete-app.workspace = true
+tete-core.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+png = "0.18"
