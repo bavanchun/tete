@@ -1,0 +1,18 @@
+[package]
+name = "tete-drawings"
+description = "Finds Revit and AutoCAD files and reads what they say about themselves"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tete-core.workspace = true
+cfb = "0.17"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "png"] }
+unicode-normalization = "0.1"
