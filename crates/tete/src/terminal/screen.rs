@@ -89,9 +89,20 @@ impl Screen {
                 }
                 if let Some((glyph, pen_fg, bg, bold)) = self.character(next, x, y) {
                     brush.write(&mut self.out, (x, y), glyph, pen_fg, bg, bold);
+                } else if let Some(bg) = self.hidden_text(next, x, y) {
+                    brush.write(&mut self.out, (x, y), ' ', bg, bg, false);
                 }
             }
         }
+    }
+
+    /// The background to blank a cell with, when a picture is about to cover
+    /// text. Some terminals keep the old letters under a picture.
+    fn hidden_text(&self, next: &Canvas, x: i32, y: i32) -> Option<Rgb> {
+        let old = self.shown.as_ref()?.cell(x, y)?;
+        let new = next.cell(x, y)?;
+        let lettered = matches!(old.glyph, Glyph::Char(c) if c != ' ') || old.glyph == Glyph::Tail;
+        (lettered && matches!(new.glyph, Glyph::Dots | Glyph::Picture)).then_some(new.bg)
     }
 
     /// What to write into a cell, or nothing if a picture will cover it.
@@ -346,6 +357,19 @@ mod tests {
         let sent = bytes(&mut screen, &frame(3));
         assert!(sent.contains("\x1b[2;3H\x1bP0;1;0q\"1;1;60;20"));
         assert_eq!(sent.matches("\x1bP").count(), 1);
+    }
+
+    #[test]
+    fn letters_are_blanked_before_a_picture_covers_them() {
+        let mut screen = Screen::new(Pixels::Sixel(CELL));
+        let mut canvas = blank();
+        canvas.put(0, 0, "abc", RED);
+        bytes(&mut screen, &canvas);
+        canvas.clear(color::BG);
+        canvas.dots(0, 0, 40, 4, |_, _, _| Some(color::TEAL));
+        let sent = bytes(&mut screen, &canvas);
+        let picture = sent.find("\x1bP").unwrap();
+        assert!(sent[..picture].contains("\x1b[1;1H") && sent[..picture].contains("   "));
     }
 
     #[test]
