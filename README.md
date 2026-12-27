@@ -27,11 +27,11 @@
 <p align="center"><sub>The moon is your health score. Clear the junk, the moon fills up, and the pangolin comes out for a walk.</sub></p>
 
 > [!NOTE]
-> This is an early build. There is no download yet, so you build it yourself. The pictures come from the interactive prototype and show example data.
+> This is a beta. Get the Windows program from [Releases](https://github.com/bavanchun/tete/releases): unzip it and run `tete.exe` in Windows Terminal. The pictures come from the interactive prototype and show example data.
 
 ## Try it
 
-You need [Rust](https://rustup.rs); the right version is picked up from the project.
+To build it yourself, you need [Rust](https://rustup.rs); the right version is picked up from the project.
 
 ```powershell
 git clone https://github.com/bavanchun/tete
@@ -89,7 +89,8 @@ A pangolin rolls into a ball when it is unsure. Tê Tê does the same: when it c
 - [x] Startup apps
 - [x] Drawings
 - [ ] More trials on real Windows PCs
-- [ ] A release you can download
+- [x] A beta you can download
+- [ ] A stable release
 - [ ] macOS and Linux
 
 ## Contributing

@@ -27,11 +27,11 @@
 <p align="center"><sub>Trăng là điểm sức khỏe của máy. Dọn rác xong, trăng tròn dần, và con tê tê ra bờ hồ đi dạo.</sub></p>
 
 > [!NOTE]
-> Đây là bản sớm. Chưa có bản tải về nên bạn tự build. Hình ở đây lấy từ bản mẫu bấm được, với số liệu ví dụ.
+> Đây là bản beta. Tải bản Windows ở [Releases](https://github.com/bavanchun/tete/releases): giải nén rồi chạy `tete.exe` trong Windows Terminal. Hình ở đây lấy từ bản mẫu bấm được, với số liệu ví dụ.
 
 ## Chạy thử
 
-Bạn cần cài [Rust](https://rustup.rs); dự án tự chọn đúng phiên bản.
+Muốn tự build thì cần cài [Rust](https://rustup.rs); dự án tự chọn đúng phiên bản.
 
 ```powershell
 git clone https://github.com/bavanchun/tete
@@ -89,7 +89,8 @@ Con tê tê không chắc thì cuộn tròn lại. Tê Tê cũng vậy: không b
 - [x] Màn Mở cùng máy
 - [x] Màn Bản vẽ
 - [ ] Thử thêm trên máy Windows thật
-- [ ] Bản tải về
+- [x] Bản beta tải về được
+- [ ] Bản ổn định
 - [ ] macOS và Linux
 
 ## Đóng góp
