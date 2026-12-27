@@ -1,7 +1,7 @@
 //! A small computer: folders on the real disk, a made-up system around them.
 
 use std::collections::HashMap;
-use std::fs::{self, FileTimes, OpenOptions};
+use std::fs::{self, FileTimes, Metadata, OpenOptions};
 use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use tete_core::host::{Folders, InstalledApp, Launch, Process};
 use tete_core::{
-    Action, Area, Drive, ExpectedItem, FileEntry, Finding, Group, Guard, Host, Identity, Phrase, Target,
-    Trash, TrashError, TrashRef,
+    Action, Area, Drive, ExpectedFile, ExpectedItem, FileEntry, Finding, Group, Guard, Host, Identity,
+    Phrase, Target, Trash, TrashError, TrashRef,
 };
 use tete_platform::host::SystemHost;
 
@@ -155,7 +155,7 @@ impl Trash for FakeTrash {
         if SystemHost.identity(path) != Some(expected.identity) {
             return Err(TrashError::Changed);
         }
-        if measure(path)? != (expected.bytes, expected.files) {
+        if contents(path)? != expected.contents {
             return Err(TrashError::Changed);
         }
         if let Err(error) = fs::rename(literal(path), self.place(&item)) {
@@ -205,38 +205,31 @@ impl Trash for FakeTrash {
     }
 }
 
-fn measure(top: &Path) -> Result<(u64, u64), TrashError> {
-    if SystemHost.detour(top) != Some(false) {
-        return Err(TrashError::Changed);
-    }
-    let found = fs::symlink_metadata(literal(top)).map_err(|_| TrashError::Changed)?;
-    if found.is_file() {
-        return Ok((found.len(), 1));
-    }
-    if !found.is_dir() {
-        return Err(TrashError::Changed);
-    }
-    let (mut bytes, mut files) = (0u64, 0u64);
-    let mut folders = vec![top.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(literal(&folder)).map_err(|_| TrashError::Changed)? {
-            let entry = entry.map_err(|_| TrashError::Changed)?;
-            let path = folder.join(entry.file_name());
-            if SystemHost.detour(&path) != Some(false) {
-                return Err(TrashError::Changed);
-            }
-            let found = fs::symlink_metadata(literal(&path)).map_err(|_| TrashError::Changed)?;
-            if found.is_dir() {
-                folders.push(path);
-            } else if found.is_file() {
-                bytes = bytes.saturating_add(found.len());
-                files = files.saturating_add(1);
-            } else {
-                return Err(TrashError::Changed);
-            }
+fn contents(top: &Path) -> Result<Vec<ExpectedFile>, TrashError> {
+    let mut found = Vec::new();
+    for path in everything(top) {
+        if SystemHost.detour(&path) != Some(false) {
+            return Err(TrashError::Changed);
+        }
+        let meta = fs::symlink_metadata(literal(&path)).map_err(|_| TrashError::Changed)?;
+        if meta.is_file() {
+            let identity = SystemHost.identity(&path).ok_or(TrashError::Changed)?;
+            found.push(ExpectedFile { entry: entry(top, &path, &meta), identity });
+        } else if !meta.is_dir() {
+            return Err(TrashError::Changed);
         }
     }
-    Ok((bytes, files))
+    found.sort();
+    Ok(found)
+}
+
+fn entry(top: &Path, file: &Path, meta: &Metadata) -> FileEntry {
+    FileEntry {
+        path: file.strip_prefix(top).unwrap().to_path_buf(),
+        bytes: meta.len(),
+        created: meta.created().ok(),
+        modified: meta.modified().unwrap(),
+    }
 }
 
 pub struct World {
@@ -328,12 +321,7 @@ impl World {
             .iter()
             .zip(&found)
             .filter(|(_, meta)| meta.is_file())
-            .map(|(file, meta)| FileEntry {
-                path: file.strip_prefix(path).unwrap().to_path_buf(),
-                bytes: meta.len(),
-                created: meta.created().ok(),
-                modified: meta.modified().unwrap(),
-            })
+            .map(|(file, meta)| entry(path, file, meta))
             .collect();
         entries.sort();
         Target {

@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use tete_core::host::{Folders, InstalledApp, Launch, Process};
 use tete_core::{Action, Companion, Drive, Finding, Group, Host, Identity};
+use tete_platform::host::SystemHost;
 
 use super::world::{Denied, FakeHost, OWNER, World, age, junction, process, set_times};
 use crate::plain::literal;
@@ -148,6 +149,47 @@ fn only_fixed_drives_count() {
     let (world, _, finding) = good("drive");
     world.host.set().drives.clear();
     world.refuses(&finding, KeptReason::NotLocal);
+}
+
+/// The folder lies below a fixed drive, but on something mounted into it.
+#[test]
+fn what_is_mounted_into_a_fixed_drive_does_not_count() {
+    let (world, folder, finding) = good("mounted");
+    let drive = folder.ancestors().last().unwrap().to_path_buf();
+    let Identity { volume, file } = SystemHost.identity(&drive).unwrap();
+    let other = Identity { volume: volume.wrapping_add(1), file };
+    for answer in [Some(other), None] {
+        world.host.set().identity.insert(drive.clone(), answer);
+        world.refuses(&finding, KeptReason::NotLocal);
+    }
+    world.host.set().identity.clear();
+    world.accepts(&finding);
+}
+
+/// Same name, same size, same times: only the identity gives it away.
+#[test]
+fn a_twin_inside_is_noticed_at_the_last_moment() {
+    let (world, folder, finding) = good("twin");
+    let inside = folder.join("b.tmp");
+    let twin = world.scratch.path().join("twin.tmp");
+    fs::write(&twin, "9876543210").unwrap();
+    let times = |path: &Path| {
+        let meta = fs::symlink_metadata(path).unwrap();
+        (meta.created().unwrap(), meta.modified().unwrap())
+    };
+    let (file_times, folder_times) = (times(&inside), times(&folder));
+    let (at, above) = (inside.clone(), folder.clone());
+    let hook = Box::new(move || {
+        fs::remove_file(&at).unwrap();
+        fs::rename(&twin, &at).unwrap();
+        set_times(&at, file_times.0, file_times.1);
+        set_times(&above, folder_times.0, folder_times.1);
+    });
+    world.host.set().at_question.insert(3, hook);
+    let report = world.run(&[finding]);
+    assert_eq!(times(&inside), file_times);
+    assert_eq!(report.outcomes[0].kept.first().map(|k| k.reason), Some(KeptReason::Changed));
+    assert_eq!(fs::read_to_string(&inside).unwrap(), "9876543210");
 }
 
 #[test]

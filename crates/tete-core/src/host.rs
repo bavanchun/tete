@@ -7,10 +7,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::finding::FileEntry;
 use crate::machine::Drive;
 
 /// Which file this is, no matter what its path says today.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Identity {
     pub volume: u64,
     pub file: u128,
@@ -79,11 +80,25 @@ pub trait Host: Send + Sync {
 
 /// What the trash checks right before recycling, so a swapped or changed
 /// target is left alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpectedItem {
     pub identity: Identity,
-    pub bytes: u64,
-    pub files: u64,
+    /// Every file inside, sorted, or the item itself if it is a file.
+    pub contents: Vec<ExpectedFile>,
+}
+
+impl ExpectedItem {
+    pub fn bytes(&self) -> u64 {
+        self.contents.iter().fold(0, |sum, file| sum.saturating_add(file.entry.bytes))
+    }
+}
+
+/// What a file looks like, and which file it is. Another one can take its
+/// name, its size and its times, but not its identity.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ExpectedFile {
+    pub entry: FileEntry,
+    pub identity: Identity,
 }
 
 /// Where something in the Recycle Bin can be found again.

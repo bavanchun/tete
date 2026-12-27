@@ -3,7 +3,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tete_core::{RecordState, TrashError};
+use tete_core::{Host, Identity, RecordState, TrashError};
+use tete_platform::host::SystemHost;
 
 use super::world::{Mood, World};
 use crate::{Fate, Settled};
@@ -66,6 +67,26 @@ fn interrupted_and_gone_since() {
     fs::write(&file, "new").unwrap();
     assert_eq!(settle(&world), one(file, Fate::Gone));
     assert_eq!(settle(&world), []);
+}
+
+/// Another drive may answer to the same letter until ours is unlocked.
+#[test]
+fn a_drive_that_is_not_there_leaves_the_question_open() {
+    let world = World::new("cut-drive");
+    let file = world.file("a.tmp");
+    world.run(&[world.finding(&[&file])]);
+    cut_after(&world, "intent");
+    fs::rename(world.scratch.path().join(r"bin\0"), world.scratch.path().join("aside")).unwrap();
+    let Identity { volume, file: number } = SystemHost.identity(&world.root).unwrap();
+    let other = Identity { volume: volume.wrapping_add(1), file: number };
+    world.host.set().identity.insert(world.root.clone(), Some(other));
+    assert_eq!(settle(&world), one(file.clone(), Fate::Unknown));
+    world.host.set().identity.insert(world.root.clone(), None);
+    assert_eq!(settle(&world), one(file.clone(), Fate::Unknown));
+
+    world.host.set().identity.clear();
+    fs::rename(world.scratch.path().join("aside"), world.scratch.path().join(r"bin\0")).unwrap();
+    assert_eq!(settle(&world), one(file, Fate::InTrash));
 }
 
 #[test]

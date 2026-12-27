@@ -60,17 +60,12 @@ const NAMES: &[&str] = &[
 
 /// Ordinary words that only mean something inside a browser's own data.
 const BROWSER_NAMES: &[&str] = &["network", "extensions"];
-const BROWSER_ROOTS: &[&str] = &[
-    "user data",
-    "ebwebview",
-    "htmlcache",
-    "profiles",
-    "opera stable",
-    "discord",
-    "teams",
-    "code",
-    "browser",
-];
+const BROWSER_ROOTS: &[&str] =
+    &["user data", "ebwebview", "htmlcache", "profiles", "opera stable", "discord", "teams"];
+
+/// The same, but so ordinary that they only count where programs keep their
+/// data: Visual Studio Code, and the browser inside other programs.
+const APP_BROWSER_ROOTS: &[&str] = &["code", "browser"];
 
 /// Folders inside a hidden settings folder of the home that hold nothing but
 /// downloads.
@@ -87,7 +82,7 @@ const WORD_STARTS: &[&str] = &["~$", "~wr"];
 /// Beside a central model Revit keeps `<name>_backup`.
 const REVIT_BACKUP: &str = "_backup";
 
-/// Names that are special only at the top of a drive.
+/// Names that are special only at the top of a drive or of the whole system.
 const AT_THE_TOP: &[&str] =
     &["recovery", "boot", "efi", "perflogs", "pagefile.sys", "hiberfil.sys", "swapfile.sys"];
 
@@ -154,6 +149,10 @@ pub struct Protected {
     /// These must stay themselves. What is inside is allowed.
     kept: Vec<Place>,
     home: Place,
+    system_drive: Place,
+    temp: Place,
+    /// The folders that hold local and roaming app data.
+    app_data: Vec<Place>,
     /// Where the profiles of all users lie.
     users: Option<Place>,
 }
@@ -177,10 +176,11 @@ impl Protected {
         closed.extend(below(shared, PROGRAM_DATA));
 
         let top_kept = [drive, home, shared];
+        let temp = folders.temp.as_ref()?;
         let kept = [
             local,
             roaming,
-            folders.temp.as_ref()?,
+            temp,
             folders.desktop.as_ref()?,
             folders.documents.as_ref()?,
             folders.downloads.as_ref()?,
@@ -196,6 +196,9 @@ impl Protected {
                 .map(|path| Place::of(&path))
                 .collect(),
             home: Place::of(home),
+            system_drive: Place::of(drive),
+            temp: Place::of(temp),
+            app_data: [local, roaming].into_iter().filter_map(|data| data.parent()).map(Place::of).collect(),
             users: home.parent().map(Place::of),
         })
     }
@@ -212,16 +215,15 @@ impl Protected {
             || self.belongs_to_another_user(&place)
             || self.is_cloud(&place)
             || self.is_hidden(&place)
-            || is_special_at_the_top(&place)
-            || (0..place.names().len()).any(|at| is_protected_name(place.names(), at))
+            || self.is_special_at_the_top(&place)
+            || (0..place.names().len()).any(|at| self.is_protected_name(&place, at))
     }
 
     /// The same for something inside a target that `forbids` let pass. Only
     /// its own name is new.
     pub fn forbids_inside(&self, path: &Path) -> bool {
         let place = Place::of(path);
-        let names = place.names();
-        names.len().checked_sub(1).is_none_or(|last| is_protected_name(names, last))
+        place.names().len().checked_sub(1).is_none_or(|last| self.is_protected_name(&place, last))
     }
 
     fn belongs_to_another_user(&self, place: &Place) -> bool {
@@ -248,24 +250,47 @@ impl Protected {
                 .iter()
                 .any(|cache| inside.len() >= cache.len() && inside.iter().zip(*cache).all(|(a, b)| a == b))
     }
+
+    fn is_special_at_the_top(&self, place: &Place) -> bool {
+        // On Windows the first name is the drive.
+        let first = place.names().get(usize::from(cfg!(windows)));
+        let on_system_drive = place
+            .is_within(&self.system_drive)
+            .then(|| place.names().get(self.system_drive.names().len()))
+            .flatten();
+        [first, on_system_drive].into_iter().flatten().any(|name| AT_THE_TOP.contains(&name.as_str()))
+    }
+
+    fn is_protected_name(&self, place: &Place, at: usize) -> bool {
+        let names = place.names();
+        let name = names[at].as_str();
+        NAMES.contains(&name)
+            || ENDINGS.iter().any(|ending| name.ends_with(ending))
+            || WORD_STARTS.iter().any(|start| name.starts_with(start))
+            || name.ends_with(REVIT_BACKUP)
+            || (BROWSER_NAMES.contains(&name) && self.is_in_a_browser(place, at))
+    }
+
+    /// Does one of the names above belong to a browser?
+    fn is_in_a_browser(&self, place: &Place, at: usize) -> bool {
+        let is_one_of =
+            |names: &[String], roots: &[&str]| names.iter().any(|name| roots.contains(&name.as_str()));
+        let above = &place.names()[..at];
+        let in_app_data = || {
+            !place.is_within(&self.temp)
+                && self.app_data.iter().any(|data| {
+                    place.is_within(data)
+                        && above
+                            .get(data.names().len()..)
+                            .is_some_and(|inner| is_one_of(inner, APP_BROWSER_ROOTS))
+                })
+        };
+        is_one_of(above, BROWSER_ROOTS) || in_app_data()
+    }
 }
 
 fn below<'a>(folder: &'a Path, inner: &'a [&'a str]) -> impl Iterator<Item = PathBuf> + 'a {
     inner.iter().map(|inner| folder.join(inner))
-}
-
-fn is_special_at_the_top(place: &Place) -> bool {
-    place.names().get(1).is_some_and(|name| AT_THE_TOP.contains(&name.as_str()))
-}
-
-fn is_protected_name(names: &[String], at: usize) -> bool {
-    let name = names[at].as_str();
-    let in_browser = || names[..at].iter().any(|above| BROWSER_ROOTS.contains(&above.as_str()));
-    NAMES.contains(&name)
-        || ENDINGS.iter().any(|ending| name.ends_with(ending))
-        || WORD_STARTS.iter().any(|start| name.starts_with(start))
-        || name.ends_with(REVIT_BACKUP)
-        || (BROWSER_NAMES.contains(&name) && in_browser())
 }
 
 #[cfg(test)]
@@ -414,6 +439,37 @@ mod tests {
         assert!(inside("Autodesk/WI/{1}/.git"));
         assert!(inside("Autodesk/WI/{1}/Network License Manager"));
         assert!(!inside("Autodesk/WI/{1}/setup.exe"));
+    }
+
+    /// `code` and `browser` are ordinary names for a folder of one's own.
+    #[test]
+    fn ordinary_folder_names_are_a_browser_only_in_app_data() {
+        for path in [
+            "Users/Ngân/AppData/Local/Temp/code/network",
+            "Users/Ngân/AppData/Local/Temp/browser/extensions/a",
+            "Work2/code/network/a",
+        ] {
+            assert!(!forbids(path), "{path}");
+        }
+        for path in [
+            "Users/Ngân/AppData/Roaming/Code/Network",
+            "Users/Ngân/AppData/Local/Spotify/Browser/Network",
+            "Users/Ngân/AppData/LocalLow/App/Browser/Extensions",
+            "Users/Ngân/AppData/Roaming/Microsoft/Teams/Network",
+        ] {
+            assert!(forbids(path), "{path}");
+        }
+    }
+
+    /// A drive does not have to be the first name of a path.
+    #[test]
+    fn names_at_the_top_count_from_the_drive() {
+        let mut folders = folders();
+        folders.system_drive = Some(at("mnt/pc"));
+        let protected = Protected::new(&folders).unwrap();
+        assert!(protected.forbids(&at("mnt/pc/Recovery/a")));
+        assert!(protected.forbids(&at("mnt/pc/EFI/a")));
+        assert!(!protected.forbids(&at("mnt/pc/Work/Recovery")));
     }
 
     #[test]

@@ -70,6 +70,16 @@ fn the_bin_has_to_take_the_whole_run() {
 }
 
 #[test]
+fn a_bin_that_does_not_answer_is_asked_once() {
+    let world = World::new("silent-bin");
+    let (a, b) = (world.file("a.tmp"), world.file("b.tmp"));
+    *world.trash.room.lock().unwrap() = None;
+    world.refuses(&world.finding(&[&a, &b]), KeptReason::Unknown);
+    let journal = world.scratch.path().join(r"journal\journal.jsonl");
+    assert_eq!(fs::read_to_string(journal).unwrap(), "");
+}
+
+#[test]
 fn stop_is_honoured_between_targets() {
     let world = World::new("stop");
     let files = [world.file("a.tmp"), world.file("b.tmp"), world.file("c.tmp")];

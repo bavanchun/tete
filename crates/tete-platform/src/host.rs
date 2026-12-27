@@ -12,6 +12,8 @@ use tete_core::{Drive, Host, Identity};
 mod commands;
 #[cfg(any(windows, test))]
 mod launches;
+#[cfg(any(not(windows), test))]
+mod mounts;
 #[cfg(not(windows))]
 mod other;
 #[cfg(windows)]

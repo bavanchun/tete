@@ -9,6 +9,8 @@ use sysinfo::{Disks, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System,
 use tete_core::host::{Folders, InstalledApp, Launch, Process};
 use tete_core::{Drive, Identity};
 
+use super::mounts::is_local;
+
 pub fn folders() -> Folders {
     let home = std::env::var_os("HOME").map(PathBuf::from).filter(|path| path.is_absolute());
     let inside = |name: &str| home.as_ref().map(|home| home.join(name)).filter(|path| path.is_dir());
@@ -30,7 +32,7 @@ pub fn drives() -> Vec<Drive> {
     };
     disks
         .iter()
-        .filter(|disk| !disk.is_removable())
+        .filter(|disk| !disk.is_removable() && is_local(&disk.file_system().to_string_lossy()))
         .map(|disk| Drive {
             name: disk.mount_point().display().to_string(),
             root: disk.mount_point().to_path_buf(),

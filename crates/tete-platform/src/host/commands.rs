@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 /// Every absolute path that `text` may be naming.
 ///
-/// Without quotes, a space can end a path or belong to it. Then all readings
+/// Without quotes, a space can end a path or belong to it, and a semicolon can
+/// do either anywhere. Then all readings
 /// are returned: one too many only means that one more thing is left alone.
 /// `variable` gives the value of `%NAME%`.
 pub fn paths_in(text: &str, variable: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
@@ -17,24 +18,18 @@ pub fn paths_in(text: &str, variable: impl Fn(&str) -> Option<String>) -> Vec<Pa
         let end = tail.find('"').unwrap_or(tail.len());
         // Another path can follow without quotes in between.
         let end = next_path(&tail[2..end]).map_or(end, |next| next + 2);
-        let piece = &tail[..end];
-        if quoted {
-            if !is_drive_only(piece) {
-                found.push(PathBuf::from(piece));
-            }
-        } else {
-            found.extend(readings(piece));
-        }
+        let closed = quoted && tail[end..].starts_with('"');
+        let ends: &[char] = if closed { &[';'] } else { &[' ', '\t', ',', ';', '\''] };
+        found.extend(readings(&tail[..end], ends));
         rest = &tail[end..];
     }
     found
 }
 
-/// The piece up to every space or comma, and as a whole.
-fn readings(piece: &str) -> impl Iterator<Item = PathBuf> {
+/// The piece up to every sign that may end a path, and as a whole.
+fn readings(piece: &str, ends: &[char]) -> impl Iterator<Item = PathBuf> {
     piece
-        .char_indices()
-        .filter(|(_, c)| matches!(c, ' ' | ',' | '\t'))
+        .match_indices(ends)
         .map(|(at, _)| at)
         .chain([piece.len()])
         .map(|end| piece[..end].trim_end())
@@ -126,6 +121,21 @@ mod tests {
         assert!(found.contains(&r"C:\Program Files\A\a.exe".to_owned()));
         assert!(found.contains(&r"D:\data\x".to_owned()));
         assert!(paths(r"C:\a\b.dll,-100").contains(&r"C:\a\b.dll".to_owned()));
+    }
+
+    #[test]
+    fn lists_and_single_quotes_end_a_path_too() {
+        let found = paths(r"C:\Temp\pkg;D:\other");
+        assert!(found.contains(&r"C:\Temp\pkg".to_owned()), "{found:?}");
+        assert!(found.contains(&r"D:\other".to_owned()), "{found:?}");
+        let found = paths(r#""C:\my pkg;D:\other""#);
+        assert!(found.contains(&r"C:\my pkg".to_owned()), "{found:?}");
+        let found = paths(r"-Command & 'C:\my tool\run.ps1'");
+        assert!(found.contains(&r"C:\my tool\run.ps1".to_owned()), "{found:?}");
+        assert!(paths(r#""C:\a b,D:\other""#).contains(&r"C:\a b".to_owned()));
+        // The sign can be part of a name as well.
+        assert!(paths(r"C:\a;b\c.exe").contains(&r"C:\a;b\c.exe".to_owned()));
+        assert!(paths(r#""C:\a;b\c.exe""#).contains(&r"C:\a;b\c.exe".to_owned()));
     }
 
     #[test]

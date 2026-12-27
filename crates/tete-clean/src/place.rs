@@ -6,7 +6,7 @@ use unicode_normalization::UnicodeNormalization;
 
 /// A path reduced to what makes it the same place: no difference between
 /// capitals, between composed and decomposed accents, or between `name` and
-/// `name.`.
+/// `name.`, and `..` is followed.
 ///
 /// It errs towards "same", so it may only be used to refuse things, never to
 /// allow them.
@@ -15,18 +15,22 @@ pub struct Place(Vec<String>);
 
 impl Place {
     pub fn of(path: &Path) -> Self {
-        Self(
-            path.components()
-                .filter_map(|part| match part {
-                    Component::Prefix(drive) => {
-                        let drive = fold(&drive.as_os_str().to_string_lossy());
-                        Some(drive.trim_start_matches(r"\\?\").to_owned())
-                    }
-                    Component::Normal(name) => Some(fold(&name.to_string_lossy())),
-                    _ => None,
-                })
-                .collect(),
-        )
+        let mut names = Vec::new();
+        // How many names belong to the drive, which has nothing above it.
+        let mut top = 0;
+        for part in path.components() {
+            match part {
+                Component::Prefix(drive) => {
+                    let drive = fold(&drive.as_os_str().to_string_lossy());
+                    names.push(drive.trim_start_matches(r"\\?\").to_owned());
+                    top = 1;
+                }
+                Component::Normal(name) => names.push(fold(&name.to_string_lossy())),
+                Component::ParentDir => names.truncate(top.max(names.len().saturating_sub(1))),
+                Component::RootDir | Component::CurDir => {}
+            }
+        }
+        Self(names)
     }
 
     /// Folded names, the drive first where there is one.
@@ -65,6 +69,17 @@ mod tests {
         let decomposed = Path::new("BASE").join("\u{111}o\u{302}\u{300} A\u{301}N.");
         assert_eq!(Place::of(&composed), Place::of(&decomposed));
         assert_ne!(Place::of(&composed), Place::of(Path::new("base")));
+    }
+
+    #[test]
+    fn the_way_back_up_is_followed() {
+        let place = |path: &str| Place::of(Path::new(path));
+        assert_eq!(place("a/temp/sub/../pkg/setup.msi"), place("a/temp/pkg/setup.msi"));
+        assert_eq!(place("a/b/../../temp"), place("temp"));
+        assert_eq!(place("a/./b//c"), place("a/b/c"));
+        if cfg!(windows) {
+            assert_eq!(place(r"C:\..\..\temp"), place(r"C:\temp"));
+        }
     }
 
     #[test]

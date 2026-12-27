@@ -120,8 +120,7 @@ impl<'a> Gates<'a> {
             return Err(KeptReason::Changed);
         }
         self.fits(&target.path, needed)?;
-        let expected =
-            ExpectedItem { identity: target.identity, bytes: checked.bytes(), files: checked.files() };
+        let expected = ExpectedItem { identity: target.identity, contents: tree.contents };
         Ok(Cleared { target, expected, _held: held })
     }
 
@@ -160,9 +159,14 @@ impl<'a> Gates<'a> {
         ensure(!forbidden, KeptReason::Protected)
     }
 
+    /// The name alone is not enough: a network share or a stick may be mounted
+    /// into a folder of a fixed drive.
     fn is_on_a_fixed_drive(&self, path: &Path) -> Verdict {
         let drives = self.host.drives();
-        let local = drives.iter().any(|drive| path.starts_with(&drive.root));
+        let volume = self.host.identity(path).ok_or(KeptReason::Unknown)?.volume;
+        let is_same = |root: &Path| self.host.identity(root).is_some_and(|root| root.volume == volume);
+        let local = drives.iter().any(|drive| path.starts_with(&drive.root))
+            && drives.iter().any(|drive| is_same(&drive.root));
         ensure(local, KeptReason::NotLocal)
     }
 
@@ -332,7 +336,7 @@ fn has_not_grown(target: &Target, tree: &Tree) -> Verdict {
     let same = tree.bytes <= target.bytes
         && tree.files.len() as u64 <= target.files
         && tree.newest_file.is_none_or(|newest| newest <= target.newest)
-        && tree.entries.iter().all(|entry| target.entries.binary_search(entry).is_ok());
+        && tree.contents.iter().all(|file| target.entries.binary_search(&file.entry).is_ok());
     ensure(same, KeptReason::Changed)
 }
 

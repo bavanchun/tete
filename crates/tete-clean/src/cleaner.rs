@@ -1,6 +1,6 @@
 //! The one way to move something to the Recycle Bin.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -63,8 +63,8 @@ struct Run<'a> {
     admitted: Vec<Result<(), KeptReason>>,
     /// Bytes still to be moved, for each drive.
     needed: HashMap<u64, u64>,
-    /// Drives whose bin cannot take their share of the run.
-    full: HashSet<u64>,
+    /// Drives whose bin cannot take their share of the run, and why.
+    closed: HashMap<u64, KeptReason>,
     /// Companions that already-moved targets rely on; nothing overlapping may go.
     companions: Vec<Place>,
     record: Option<u64>,
@@ -82,7 +82,7 @@ impl<'a> Run<'a> {
             stop,
             admitted,
             needed: HashMap::new(),
-            full: HashSet::new(),
+            closed: HashMap::new(),
             companions: Vec::new(),
             record: None,
             over: cleaner.journal.is_read_only().then_some(KeptReason::AnotherInstance),
@@ -105,8 +105,8 @@ impl<'a> Run<'a> {
         }
         for (volume, path) in on_drive {
             let needed = self.needed.get(&volume).copied().unwrap_or(u64::MAX);
-            if self.gates.fits(path, needed) == Err(KeptReason::TrashFull) {
-                self.full.insert(volume);
+            if let Err(reason) = self.gates.fits(path, needed) {
+                self.closed.insert(volume, reason);
             }
         }
     }
@@ -146,8 +146,8 @@ impl<'a> Run<'a> {
 
     fn attempt(&mut self, finding: &Finding, target: &Target) -> Result<u64, KeptReason> {
         self.may_go_on()?;
-        if self.full.contains(&target.identity.volume) {
-            return Err(KeptReason::TrashFull);
+        if let Some(reason) = self.closed.get(&target.identity.volume) {
+            return Err(*reason);
         }
         if self.relies_on(&target.path) {
             return Err(KeptReason::Protected);

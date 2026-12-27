@@ -126,10 +126,12 @@ impl Journal {
     }
 
     fn close(&self, record: u64, event: Event) -> Result<(), JournalError> {
-        if !self.lock().state.is_open_switch(record) {
+        // One lock for both, or two callers could close it at the same time.
+        let mut inner = self.lock();
+        if !inner.state.is_open_switch(record) {
             return Err(JournalError::NoSuchRecord);
         }
-        self.write(event).map(|_| ())
+        inner.write(|_| event).map(|_| ())
     }
 
     pub(crate) fn items_of(&self, record: u64) -> Option<Vec<Item>> {
@@ -151,8 +153,19 @@ impl Journal {
 
     /// For events that need to know the number they will get.
     pub(crate) fn write_numbered(&self, event: impl FnOnce(u64) -> Event) -> Result<u64, JournalError> {
-        let mut inner = self.lock();
-        let Inner { state, writer } = &mut *inner;
+        self.lock().write(event)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        // The state only changes after a line is safely written, so a panic
+        // elsewhere cannot leave it half done.
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Inner {
+    fn write(&mut self, event: impl FnOnce(u64) -> Event) -> Result<u64, JournalError> {
+        let Self { state, writer } = self;
         let writer = writer.as_mut().ok_or(JournalError::ReadOnly)?;
         let seq = state.next;
         // Even if writing fails, part of the line may have reached the disk.
@@ -166,12 +179,6 @@ impl Journal {
         writer.append(&line).map_err(JournalError::Io)?;
         state.apply(&line);
         Ok(seq)
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        // The state only changes after a line is safely written, so a panic
-        // elsewhere cannot leave it half done.
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -338,6 +345,119 @@ mod tests {
         assert_eq!(state(), RecordState::Undone);
         journal.write(Event::Gone { item }).unwrap();
         assert_eq!(state(), RecordState::Final);
+    }
+
+    /// What the lines add up to, each with its number.
+    fn replayed(events: Vec<(u64, Event)>) -> (State, usize) {
+        let at = "2026-12-26T10:00:00+07:00";
+        let lines = events.into_iter().map(|(seq, event)| {
+            let line = Line { v: VERSION, seq, at: at.into(), event };
+            serde_json::to_string(&line).unwrap() + "\n"
+        });
+        replay(lines.collect::<String>().as_bytes())
+    }
+
+    fn trashed(item: u64) -> Event {
+        Event::Trashed { item, trash_ref: "ref".into() }
+    }
+
+    #[test]
+    fn what_is_finished_does_not_come_back() {
+        let item = 0;
+        let finished: [Vec<Event>; 5] = [
+            vec![Event::Kept { item, reason: "in_use".into() }],
+            vec![Event::Gone { item }],
+            vec![trashed(item), Event::UndoIntent { item }, Event::Restored { item }],
+            vec![trashed(item), Event::PurgeIntent { record: 2, item }, Event::Purged { item }],
+            vec![trashed(item), Event::Gone { item }],
+        ];
+        let too_late: [fn() -> Event; 6] = [
+            || trashed(0),
+            || Event::UndoIntent { item: 0 },
+            || Event::Restored { item: 0 },
+            || Event::PurgeIntent { record: 9, item: 0 },
+            || Event::Purged { item: 0 },
+            || Event::StillTrashed { item: 0 },
+        ];
+        for steps in finished {
+            let mut lines = vec![intent(0)];
+            lines.extend(steps);
+            let lines: Vec<_> = (0..).zip(lines).collect();
+            let (before, unreadable) = replayed(lines.clone());
+            assert_eq!(unreadable, 0, "{lines:?}");
+            for late in too_late {
+                let mut lines = lines.clone();
+                lines.push((9, late()));
+                let (after, unreadable) = replayed(lines.clone());
+                assert_eq!(unreadable, 1, "{lines:?}");
+                assert_eq!(after.records(), before.records(), "{lines:?}");
+                assert!(after.in_trash().is_empty() && after.unsettled().is_empty(), "{lines:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_without_its_announcement_still_counts() {
+        // The line in between was damaged.
+        let (state, unreadable) =
+            replayed(vec![(0, intent(0)), (1, trashed(0)), (3, Event::Restored { item: 0 })]);
+        assert_eq!((state.records()[0].state, unreadable), (RecordState::Undone, 0));
+        // So was the line that opened the record.
+        let (state, unreadable) = replayed(vec![(5, intent(4)), (6, trashed(5))]);
+        assert_eq!((state.records()[0].id, unreadable), (4, 0));
+        assert_eq!(state.in_trash().len(), 1);
+    }
+
+    #[test]
+    fn a_number_is_used_once_and_for_one_kind() {
+        let pinned = || Event::Pinned { name: "App".into(), pinned: true };
+        let start = vec![(0, intent(0)), (1, trashed(0)), (2, pinned())];
+        let (before, _) = replayed(start.clone());
+        for extra in [
+            // Numbers that are taken.
+            (0, intent(0)),
+            (0, pinned()),
+            (2, intent(0)),
+            // An item for a record that is not a run, or that comes later.
+            (3, intent(2)),
+            (3, intent(4)),
+            // A purge that calls itself by the number of something else.
+            (3, Event::PurgeIntent { record: 0, item: 0 }),
+            (3, Event::PurgeIntent { record: 2, item: 0 }),
+        ] {
+            let mut lines = start.clone();
+            lines.push(extra);
+            let (after, unreadable) = replayed(lines.clone());
+            assert_eq!(unreadable, 1, "{lines:?}");
+            assert_eq!(after.records(), before.records(), "{lines:?}");
+            assert_eq!(after.in_trash(), before.in_trash(), "{lines:?}");
+            assert!(after.unsettled().is_empty(), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_switch_is_closed_once() {
+        let scratch = Scratch::new("journal-close");
+        let journal = Journal::open(scratch.path()).unwrap();
+        for _ in 0..10 {
+            let record = journal.pinned("App", true).unwrap();
+            let start = std::sync::Barrier::new(8);
+            let closed = std::thread::scope(|scope| {
+                let close = || {
+                    start.wait();
+                    journal.mark_undone(record).is_ok()
+                };
+                let threads: Vec<_> = (0..8).map(|_| scope.spawn(close)).collect();
+                threads.into_iter().filter_map(|thread| thread.join().ok()).filter(|closed| *closed).count()
+            });
+            assert_eq!(closed, 1);
+        }
+        let undone = replayed(vec![
+            (0, Event::Pinned { name: "App".into(), pinned: true }),
+            (1, Event::Undone { record: 0 }),
+            (2, Event::Final { record: 0 }),
+        ]);
+        assert_eq!((undone.0.records()[0].state, undone.1), (RecordState::Undone, 1));
     }
 
     #[test]

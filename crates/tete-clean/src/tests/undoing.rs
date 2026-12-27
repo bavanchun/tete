@@ -4,9 +4,12 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use tete_core::{ExpectedItem, Identity, RecordKind, RecordState, Trash, TrashError, TrashRef};
+use tete_core::{ExpectedItem, Host, Identity, RecordKind, RecordState, Trash, TrashError, TrashRef};
+use tete_platform::host::SystemHost;
 
 use super::world::{FakeTrash, Mood, World, junction};
+use crate::gate::is_missing;
+use crate::journal::Event;
 use crate::{Cleaner, KeptReason, UndoError};
 
 #[test]
@@ -153,6 +156,36 @@ fn undo_refuses_a_dangling_junction_on_the_way_back() {
     let undone = world.cleaner().undo(record).unwrap();
     assert!(undone.restored.is_empty());
     assert_eq!(undone.kept.first().map(|k| k.reason), Some(KeptReason::Detour));
+}
+
+/// Making the folders again would need the drive to be there.
+#[test]
+fn undo_waits_for_a_drive_that_is_missing() {
+    let world = World::new("undo-no-drive");
+    let missing = |drive: &PathBuf| is_missing(drive) == Some(true);
+    let drives = ('D'..='Z').rev().map(|letter| PathBuf::from(format!(r"{letter}:\")));
+    let Some(drive) = drives.into_iter().find(missing) else { return };
+    let item = world.scratch.path().join(r"bin\0");
+    fs::write(&item, "0123456789").unwrap();
+    let path = drive.join(r"folder\a.tmp");
+    let journal = world.journal();
+    let record = journal
+        .write_numbered(|record| Event::Intent {
+            record,
+            rule: "test".into(),
+            finding: "f".into(),
+            path: path.to_str().unwrap().into(),
+            identity: SystemHost.identity(&item).unwrap().into(),
+            bytes: 10,
+            files: 1,
+            is_dir: Some(false),
+        })
+        .unwrap();
+    journal.write(Event::Trashed { item: record, trash_ref: "0".into() }).unwrap();
+
+    let undone = world.cleaner_with(journal.clone()).undo(record).unwrap();
+    assert_eq!(undone.kept.first().map(|k| k.reason), Some(KeptReason::Unknown));
+    assert!(item.exists() && journal.unsettled().is_empty());
 }
 
 struct LockOnOp {

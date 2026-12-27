@@ -98,7 +98,7 @@ impl Rename {
     }
 }
 
-fn is_inside(path: &Path, folder: &Path) -> bool {
+pub(super) fn is_inside(path: &Path, folder: &Path) -> bool {
     let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
     lower(path).starts_with(lower(folder))
 }

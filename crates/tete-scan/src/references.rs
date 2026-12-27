@@ -2,21 +2,28 @@
 
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
-/// A path in a form that can be compared: on Windows, case and the direction
-/// of the slashes do not matter.
+use unicode_normalization::UnicodeNormalization;
+
+/// A path in a form that can be compared. Doubled separators, `.` and `..` are
+/// resolved, and composed and decomposed accents are the same. On Windows, case
+/// and the direction of the slashes do not matter either.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Key(String);
 
 impl Key {
     pub fn new(path: &Path) -> Self {
         let text = path.to_string_lossy();
-        let text = if cfg!(windows) {
-            let text = text.replace('/', "\\").to_lowercase();
-            text.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(text)
-        } else {
-            text.into_owned()
-        };
-        Self(text.trim_end_matches(MAIN_SEPARATOR).to_owned())
+        if !cfg!(windows) {
+            return Self(tidy(&text.nfc().collect::<String>()));
+        }
+        let folded: String = text.nfc().flat_map(char::to_lowercase).nfc().collect();
+        let folded = folded.replace('/', "\\");
+        Self(tidy(folded.strip_prefix(r"\\?\").unwrap_or(&folded)))
+    }
+
+    /// A drive or the top of everything, not something on it.
+    fn is_a_whole_drive(&self) -> bool {
+        self.0.is_empty() || is_drive(&self.0)
     }
 
     /// Is this `other`, or something inside it?
@@ -31,6 +38,35 @@ impl Key {
     }
 }
 
+/// Leaves one separator between two names and none at the end.
+fn tidy(text: &str) -> String {
+    let start = if cfg!(windows) && text.starts_with(r"\\") {
+        // The name of a server follows.
+        r"\\"
+    } else if text.starts_with(MAIN_SEPARATOR) {
+        std::path::MAIN_SEPARATOR_STR
+    } else {
+        ""
+    };
+    let mut names: Vec<&str> = Vec::new();
+    for name in text.split(MAIN_SEPARATOR) {
+        match name {
+            "" | "." => {}
+            // Above the top there is nothing.
+            ".." => drop(names.pop_if(|last| !is_drive(last))),
+            name => names.push(name),
+        }
+    }
+    if names.is_empty() {
+        return String::new();
+    }
+    format!("{start}{}", names.join(std::path::MAIN_SEPARATOR_STR))
+}
+
+fn is_drive(name: &str) -> bool {
+    cfg!(windows) && matches!(name.as_bytes(), [_, b':'])
+}
+
 /// Is `path` the same as `folder`, or inside it?
 pub fn within(path: &Path, folder: &Path) -> bool {
     Key::new(path).within(&Key::new(folder))
@@ -42,7 +78,7 @@ pub struct References(Vec<Key>);
 impl References {
     pub fn new(paths: &[PathBuf]) -> Self {
         let mut keys: Vec<Key> =
-            paths.iter().map(|path| Key::new(path)).filter(|key| !key.0.is_empty()).collect();
+            paths.iter().map(|path| Key::new(path)).filter(|key| !key.is_a_whole_drive()).collect();
         keys.sort_unstable();
         keys.dedup();
         Self(keys)
@@ -82,6 +118,44 @@ mod tests {
         assert!(references.point_at(&path(&["temp", "setup.MSI"]), &root));
         assert!(references.point_at(&path(&["temp", "wct1.tmp"]), &root));
         assert!(!references.point_at(&path(&["other", "wct1.tmp"]), &root));
+    }
+
+    #[test]
+    fn the_same_place_has_one_key() {
+        let key = |text: &str| Key::new(Path::new(text));
+        let start = if cfg!(windows) { "C:/" } else { "/" };
+        let at = |inner: &str| key(&format!("{start}{inner}"));
+        assert_eq!(at("temp/sub/../pkg/setup.msi"), at("temp/pkg/setup.msi"));
+        assert_eq!(at("../../temp"), at("temp"));
+        assert_eq!(at("temp//pkg/./a/"), at("temp/pkg/a"));
+        assert_eq!(at("B\u{1ea3}n v\u{1ebd}"), at("Ba\u{309}n ve\u{303}"));
+        assert_ne!(at("temp"), at("temp2"));
+        assert!(at("temp//pkg").within(&at("")));
+    }
+
+    #[test]
+    fn a_pointer_spelled_differently_still_counts() {
+        let root = path(&["temp"]);
+        let odd = path(&["temp", "sub", "..", "Ba\u{309}n ve\u{303}", "setup.msi"]);
+        let references = References::new(&[odd]);
+        assert!(references.point_at(&path(&["temp", "B\u{1ea3}n v\u{1ebd}"]), &root));
+        assert!(!references.point_at(&path(&["temp", "sub"]), &root));
+    }
+
+    /// A shortcut to a drive says nothing about the files on it.
+    #[test]
+    fn a_pointer_at_a_whole_drive_holds_nothing() {
+        let root = path(&["temp"]);
+        let references = References::new(&[path(&[]), path(&["temp", "..", ""])]);
+        assert!(!references.point_at(&path(&["temp", "a.tmp"]), &root));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_network_place_is_not_a_drive() {
+        let share = Path::new(r"\\server\share\a");
+        assert!(within(share, Path::new(r"\\SERVER\share")));
+        assert!(!within(share, Path::new(r"server\share")));
     }
 
     #[cfg(windows)]

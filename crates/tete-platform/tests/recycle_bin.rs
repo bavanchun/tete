@@ -12,7 +12,7 @@ use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use tete_core::{ExpectedItem, Host, Identity, Trash, TrashError, TrashRef};
+use tete_core::{ExpectedFile, ExpectedItem, FileEntry, Host, Identity, Trash, TrashError, TrashRef};
 use tete_platform::host::SystemHost;
 use tete_platform::trash::SystemTrash;
 
@@ -59,30 +59,28 @@ fn listing() -> BTreeSet<PathBuf> {
 
 fn expected(path: &Path) -> ExpectedItem {
     let identity = SystemHost.identity(path).unwrap();
-    let (bytes, files) = measure(path);
-    ExpectedItem { identity, bytes, files }
+    ExpectedItem { identity, contents: contents(path) }
 }
 
-fn measure(top: &Path) -> (u64, u64) {
-    let found = fs::symlink_metadata(top).unwrap();
-    if found.is_file() {
-        return (found.len(), 1);
-    }
-    let (mut bytes, mut files) = (0u64, 0u64);
-    let mut folders = vec![top.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(folder).unwrap() {
-            let entry = entry.unwrap();
-            let found = fs::symlink_metadata(entry.path()).unwrap();
-            if found.is_dir() {
-                folders.push(entry.path());
-            } else if found.is_file() {
-                bytes += found.len();
-                files += 1;
-            }
+fn contents(top: &Path) -> Vec<ExpectedFile> {
+    let mut found = Vec::new();
+    let mut waiting = vec![top.to_path_buf()];
+    while let Some(path) = waiting.pop() {
+        let meta = fs::symlink_metadata(&path).unwrap();
+        if meta.is_dir() {
+            waiting.extend(fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+        } else {
+            let entry = FileEntry {
+                path: path.strip_prefix(top).unwrap().to_path_buf(),
+                bytes: meta.len(),
+                created: meta.created().ok(),
+                modified: meta.modified().unwrap(),
+            };
+            found.push(ExpectedFile { entry, identity: SystemHost.identity(&path).unwrap() });
         }
     }
-    (bytes, files)
+    found.sort();
+    found
 }
 
 fn there_and_back(path: &Path, check: impl Fn()) {
@@ -150,7 +148,7 @@ fn only_our_own_items_come_and_go() {
 
 fn refusals(scratch: &Scratch) {
     let missing = scratch.0.join("missing");
-    let dummy = ExpectedItem { identity: Identity { volume: 0, file: 0 }, bytes: 0, files: 0 };
+    let dummy = ExpectedItem { identity: Identity { volume: 0, file: 0 }, contents: Vec::new() };
     assert_eq!(SystemTrash.recycle(&missing, &dummy), Err(TrashError::Missing));
 
     let held = scratch.file("held.txt", "held");
@@ -161,8 +159,7 @@ fn refusals(scratch: &Scratch) {
 
     let dotted = PathBuf::from(format!(r"\\?\{}\dot.", scratch.0.display()));
     fs::write(&dotted, "dot").unwrap();
-    let dotted_id = SystemHost.identity(&dotted).unwrap();
-    let dotted_expected = ExpectedItem { identity: dotted_id, bytes: 3, files: 1 };
+    let dotted_expected = expected(&dotted);
     assert!(SystemTrash.recycle(&scratch.0.join("dot."), &dotted_expected).is_err());
     assert_eq!(fs::read_to_string(&dotted).unwrap(), "dot");
     fs::remove_file(&dotted).unwrap();

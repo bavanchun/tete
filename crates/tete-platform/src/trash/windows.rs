@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use tete_core::{ExpectedItem, Identity, TrashError, TrashRef};
+use tete_core::{ExpectedFile, ExpectedItem, FileEntry, Identity, TrashError, TrashRef};
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_SHARING_VIOLATION,
 };
@@ -30,14 +30,11 @@ pub fn recycle(path: &Path, expected: &ExpectedItem) -> Result<TrashRef, TrashEr
         return Err(TrashError::Changed);
     }
     let room = room(path).ok_or_else(|| other("the size of the Recycle Bin is unknown"))?;
-    if room == 0 || expected.bytes > room {
+    if room == 0 || expected.bytes() > room {
         return Err(TrashError::Refused);
     }
 
-    let expected = *expected;
-    let check_path = path.to_path_buf();
-    let check_literal = literal.clone();
-    let moved = shell::recycle(path, move || verify_before(&check_path, &check_literal, &expected))?;
+    let moved = shell::recycle(path, || verify_before(path, &literal, expected))?;
     // Encode the expected identity, never a freshly read one, so a late swap
     // inside `RecycleItem` fails `is_there` instead of confirming the wrong file.
     let address = Address { identity: expected.identity, item: moved, original: path.to_path_buf() };
@@ -59,8 +56,7 @@ fn verify_before(path: &Path, literal: &Path, expected: &ExpectedItem) -> Result
     if identity(path).ok_or(TrashError::Denied)? != expected.identity {
         return Err(TrashError::Changed);
     }
-    let (bytes, files) = measure(literal)?;
-    if bytes != expected.bytes || files != expected.files {
+    if contents(literal)? != expected.contents {
         return Err(TrashError::Changed);
     }
     Ok(())
@@ -117,12 +113,10 @@ fn remove_entry(literal: &Path, note: &Path, is_folder: bool) -> Result<(), Tras
 
 pub fn holds(item: &TrashRef) -> Option<bool> {
     let address = Address::decode(item)?;
-    // Without the drive, a missing file proves nothing.
-    let root = address.item.ancestors().last()?;
-    if !is_ours(&address) || !root.exists() {
+    if !is_ours(&address) {
         return None;
     }
-    is_there(&address)
+    is_there(&address).filter(|there| *there || is_on_its_drive(&address.item, address.identity.volume))
 }
 
 pub fn holds_identity(item: &TrashRef, expected: Identity) -> Option<bool> {
@@ -135,25 +129,65 @@ pub fn holds_identity(item: &TrashRef, expected: Identity) -> Option<bool> {
 
 pub fn find(original: &Path, wanted: Identity) -> Result<Option<TrashRef>, TrashError> {
     let folder = bin::folder(original).ok_or_else(|| other("the bin is unknown"))?;
+    let not_there = || match is_on_its_drive(original, wanted.volume) {
+        true => Ok(None),
+        false => Err(other("the drive it came from is not connected")),
+    };
     let entries = match folder.read_dir() {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return not_there(),
         Err(error) => return Err(reason(&error)),
     };
-    for entry in entries {
-        let entry = entry.map_err(|error| reason(&error))?;
-        let address = Address { identity: wanted, item: entry.path(), original: original.to_path_buf() };
-        // Everything that is not an item, such as the notes, has no place.
-        if address.place().is_none() || identity(&address.item) != Some(wanted) {
-            continue;
+    // Everything that is not an item, such as the notes, has no place.
+    let is_item = |path: &PathBuf| path.to_str().is_some_and(|path| Place::of(path).is_some());
+    let items = entries
+        .map(|entry| entry.map(|entry| entry.path()).map_err(|error| reason(&error)))
+        .filter(|item| item.as_ref().map_or(true, is_item));
+    let Some(item) = pick(items, look, wanted)? else {
+        return not_there();
+    };
+    let address = Address { identity: wanted, item, original: original.to_path_buf() };
+    match is_there(&address) {
+        Some(true) => Ok(address.encode()),
+        // It is this very file, but what Windows notes about it differs.
+        _ => Err(other("the item in the Recycle Bin has no matching note")),
+    }
+}
+
+/// The item with this identity. `Ok(None)` only if every other one is known
+/// to be something else.
+fn pick(
+    items: impl Iterator<Item = Result<PathBuf, TrashError>>,
+    look: impl Fn(&Path) -> Result<Option<Identity>, TrashError>,
+    wanted: Identity,
+) -> Result<Option<PathBuf>, TrashError> {
+    let mut unclear = None;
+    for item in items {
+        let item = item?;
+        match look(&item) {
+            Ok(Some(found)) if found == wanted => return Ok(Some(item)),
+            Ok(_) => {}
+            Err(error) => unclear = Some(error),
         }
-        return match is_there(&address) {
-            Some(true) => Ok(address.encode()),
-            // It is this very file, but what Windows notes about it differs.
-            _ => Err(other("the item in the Recycle Bin has no matching note")),
-        };
+    }
+    unclear.map_or(Ok(None), Err)
+}
+
+/// Which file this is. `Ok(None)` if it is certainly gone.
+fn look(path: &Path) -> Result<Option<Identity>, TrashError> {
+    if let Some(found) = identity(path) {
+        return Ok(Some(found));
+    }
+    if exists(&verbatim(path).ok_or(TrashError::Refused)?)? {
+        return Err(other("an item in the Recycle Bin could not be checked"));
     }
     Ok(None)
+}
+
+/// Is the drive of this path connected, and is it still the same one? Without
+/// that, a missing file proves nothing.
+fn is_on_its_drive(path: &Path, volume: u64) -> bool {
+    path.ancestors().last().and_then(identity).is_some_and(|root| root.volume == volume)
 }
 
 /// The address behind `item`, once the bin proves that it still holds exactly
@@ -206,55 +240,54 @@ fn exists(literal: &Path) -> Result<bool, TrashError> {
     }
 }
 
-/// Bytes and file count of everything inside, refusing links and cloud entries.
-fn measure(literal: &Path) -> Result<(u64, u64), TrashError> {
-    if detour(literal) != Some(false) {
-        return Err(other("the path leads somewhere else"));
-    }
-    let found = fs::symlink_metadata(literal).map_err(|error| reason(&error))?;
-    if found.is_file() {
-        return Ok((found.len(), 1));
-    }
-    if !found.is_dir() {
-        return Err(other("the path leads somewhere else"));
-    }
-    let (mut bytes, mut files) = (0u64, 0u64);
-    let mut folders = vec![literal.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for entry in folder.read_dir().map_err(|error| reason(&error))? {
-            let entry = entry.map_err(|error| reason(&error))?;
-            let path = entry.path();
-            if detour(&path) != Some(false) {
-                return Err(other("an entry inside leads somewhere else"));
+/// Every file inside, or the item itself if it is a file, sorted. Refuses
+/// links and cloud entries.
+fn contents(top: &Path) -> Result<Vec<ExpectedFile>, TrashError> {
+    let mut found = Vec::new();
+    let mut waiting = vec![top.to_path_buf()];
+    while let Some(path) = waiting.pop() {
+        if detour(&path) != Some(false) {
+            return Err(other("something in it leads somewhere else"));
+        }
+        let meta = fs::symlink_metadata(&path).map_err(|error| reason(&error))?;
+        if meta.is_dir() {
+            for entry in path.read_dir().map_err(|error| reason(&error))? {
+                waiting.push(entry.map_err(|error| reason(&error))?.path());
             }
-            let found = fs::symlink_metadata(&path).map_err(|error| reason(&error))?;
-            if found.is_dir() {
-                folders.push(path);
-            } else if found.is_file() {
-                bytes = bytes.saturating_add(found.len());
-                files = files.saturating_add(1);
-            } else {
-                return Err(other("an entry inside leads somewhere else"));
-            }
+        } else if meta.is_file() {
+            let entry = FileEntry {
+                path: path.strip_prefix(top).map_err(|_| other("the path is unclear"))?.to_path_buf(),
+                bytes: meta.len(),
+                created: meta.created().ok(),
+                modified: meta.modified().map_err(|error| reason(&error))?,
+            };
+            found.push(ExpectedFile { entry, identity: identity(&path).ok_or(TrashError::Denied)? });
+        } else {
+            return Err(other("something in it is neither a file nor a folder"));
         }
     }
-    Ok((bytes, files))
+    found.sort_unstable();
+    Ok(found)
 }
 
 /// Is `path`, or the deepest folder above it that exists, really where the
-/// path says? Dangling links and unreadable entries fail closed.
+/// path says, with nothing on the way that is a link or lives in the cloud?
+/// Dangling links and unreadable entries fail closed.
 fn leads_nowhere_else(path: &Path) -> bool {
+    let mut deepest = None;
     for ancestor in path.ancestors() {
         let Some(literal) = verbatim(ancestor) else {
             return false;
         };
         match exists(&literal) {
-            Ok(true) => return real(ancestor).is_some_and(|real| same(&real, ancestor)),
-            Ok(false) => continue,
-            Err(_) => return false,
+            Ok(true) if detour(ancestor) == Some(false) => {
+                deepest.get_or_insert(ancestor);
+            }
+            Ok(false) if deepest.is_none() => {}
+            _ => return false,
         }
     }
-    false
+    deepest.is_some_and(|deepest| real(deepest).is_some_and(|real| same(&real, deepest)))
 }
 
 /// Fails if anything is at `to`. Never copies, never replaces.
@@ -289,6 +322,10 @@ fn other(why: &str) -> TrashError {
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use std::fs::FileTimes;
+    use std::os::windows::fs::FileTimesExt;
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW};
+
     use super::*;
 
     struct Temp(PathBuf);
@@ -316,9 +353,8 @@ mod tests {
         let temp = Temp::new("verify");
         let file = temp.0.join("a.tmp");
         fs::write(&file, "0123456789").unwrap();
-        let id = identity(&file).unwrap();
         let literal = verbatim(&file).unwrap();
-        let expected = ExpectedItem { identity: id, bytes: 10, files: 1 };
+        let expected = as_seen(&file);
         assert_eq!(verify_before(&file, &literal, &expected), Ok(()));
 
         let other = temp.0.join("b.tmp");
@@ -330,13 +366,89 @@ mod tests {
         let folder = temp.0.join("dir");
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("a.tmp"), "0123456789").unwrap();
-        let dir_id = identity(&folder).unwrap();
         let dir_lit = verbatim(&folder).unwrap();
-        let dir_expected = ExpectedItem { identity: dir_id, bytes: 10, files: 1 };
+        let dir_expected = as_seen(&folder);
         assert_eq!(verify_before(&folder, &dir_lit, &dir_expected), Ok(()));
 
         fs::write(folder.join("late.txt"), "").unwrap();
         assert_eq!(verify_before(&folder, &dir_lit, &dir_expected), Err(TrashError::Changed));
+    }
+
+    /// What the cleaner saw when it looked at this path for the last time.
+    fn as_seen(path: &Path) -> ExpectedItem {
+        let contents = contents(&verbatim(path).unwrap()).unwrap();
+        ExpectedItem { identity: identity(path).unwrap(), contents }
+    }
+
+    #[test]
+    fn a_twin_of_a_file_inside_is_noticed_before_the_move() {
+        let temp = Temp::new("twin");
+        let folder = temp.0.join("junk");
+        fs::create_dir(&folder).unwrap();
+        let (inside, twin) = (folder.join("a.tmp"), temp.0.join("twin.tmp"));
+        fs::write(&inside, "0123456789").unwrap();
+        fs::write(&twin, "9876543210").unwrap();
+        let meta = fs::metadata(&inside).unwrap();
+        let times =
+            FileTimes::new().set_created(meta.created().unwrap()).set_modified(meta.modified().unwrap());
+        let before = as_seen(&folder);
+
+        fs::remove_file(&inside).unwrap();
+        fs::rename(&twin, &inside).unwrap();
+        fs::OpenOptions::new().write(true).open(&inside).unwrap().set_times(times).unwrap();
+        assert_eq!(as_seen(&folder).contents[0].entry, before.contents[0].entry);
+
+        let literal = verbatim(&folder).unwrap();
+        assert_eq!(verify_before(&folder, &literal, &before), Err(TrashError::Changed));
+    }
+
+    /// Windows marks folders this way whose content is stored elsewhere.
+    #[test]
+    fn a_folder_above_that_is_not_kept_here_is_a_detour() {
+        let temp = Temp::new("above");
+        let folder = temp.0.join("offline");
+        let inner = folder.join("inner");
+        fs::create_dir_all(&inner).unwrap();
+        assert!(leads_nowhere_else(&inner) && leads_nowhere_else(&inner.join("new.tmp")));
+
+        let name = wide(&verbatim(&folder).unwrap());
+        // SAFETY: the path is null-terminated and outlives the call.
+        unsafe { SetFileAttributesW(PCWSTR(name.as_ptr()), FILE_ATTRIBUTE_OFFLINE) }.unwrap();
+        assert_eq!(detour(&folder), Some(true));
+        assert!(!leads_nowhere_else(&inner));
+        assert!(!leads_nowhere_else(&inner.join("new.tmp")));
+    }
+
+    #[test]
+    fn an_empty_place_on_another_drive_proves_nothing() {
+        let temp = Temp::new("drive");
+        let file = temp.0.join("a.tmp");
+        let volume = identity(&temp.0).unwrap().volume;
+        assert!(is_on_its_drive(&file, volume));
+        assert!(!is_on_its_drive(&file, volume.wrapping_add(1)));
+        let unused = ('A'..='Z').map(|letter| PathBuf::from(format!(r"{letter}:\a.tmp")));
+        for path in unused.filter(|path| identity(path.parent().unwrap()).is_none()) {
+            assert!(!is_on_its_drive(&path, volume), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn an_item_that_cannot_be_identified_leaves_the_search_open() {
+        let [ours, another] = [1, 2].map(|file| Identity { volume: 1, file });
+        let search = |answers: &[(&str, Result<Option<Identity>, TrashError>)]| {
+            let items = answers.iter().map(|(name, _)| Ok(PathBuf::from(name)));
+            let look = |path: &Path| {
+                let answer = answers.iter().find(|(name, _)| Path::new(name) == path);
+                answer.unwrap().1.clone()
+            };
+            pick(items, look, ours)
+        };
+        let denied = || Err(TrashError::Denied);
+        assert_eq!(search(&[("a", Ok(Some(another))), ("b", Ok(None))]), Ok(None));
+        assert_eq!(search(&[("a", denied()), ("b", Ok(Some(another)))]), Err(TrashError::Denied));
+        // One that cannot be read does not matter once ours is found.
+        let found = search(&[("a", denied()), ("b", Ok(Some(ours)))]);
+        assert_eq!(found, Ok(Some(PathBuf::from("b"))));
     }
 
     #[test]

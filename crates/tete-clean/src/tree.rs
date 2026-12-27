@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use tete_core::{FileEntry, Host};
+use tete_core::{ExpectedFile, FileEntry, Host};
 
 use crate::plain::{is_plain_name, is_too_long, literal};
 use crate::protect::Protected;
@@ -22,8 +22,8 @@ pub struct Tree {
     pub bytes: u64,
     /// In a fixed order.
     pub files: Vec<PathBuf>,
-    /// Per-file snapshot relative to the target, sorted.
-    pub entries: Vec<FileEntry>,
+    /// What each file looks like and which one it is, sorted.
+    pub contents: Vec<ExpectedFile>,
     pub is_dir: bool,
     /// The newest creation or write time of a file, if there is one.
     pub newest_file: Option<SystemTime>,
@@ -39,7 +39,7 @@ impl Tree {
         let mut tree = Self {
             bytes: 0,
             files: Vec::new(),
-            entries: Vec::new(),
+            contents: Vec::new(),
             is_dir: found.is_dir(),
             newest_file: None,
             newest: newest_time(&found)?,
@@ -72,7 +72,7 @@ impl Tree {
             }
         }
         tree.files.sort_unstable();
-        tree.entries.sort_unstable();
+        tree.contents.sort_unstable();
         Ok(tree)
     }
 
@@ -104,7 +104,9 @@ impl Tree {
             self.bytes = self.bytes.saturating_add(found.len());
             self.newest_file = self.newest_file.max(Some(time));
             self.files.push(path.to_path_buf());
-            self.entries.push(FileEntry { path: relative, bytes: found.len(), created, modified });
+            let entry = FileEntry { path: relative, bytes: found.len(), created, modified };
+            let identity = host.identity(path).ok_or(KeptReason::Unknown)?;
+            self.contents.push(ExpectedFile { entry, identity });
         } else {
             // Neither a file nor a folder: a link, a pipe, a device.
             return Err(KeptReason::Detour);

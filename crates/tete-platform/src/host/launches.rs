@@ -24,15 +24,25 @@ pub fn parse(bytes: &[u8]) -> Option<Vec<Launch>> {
 fn time(text: &str) -> Option<SystemTime> {
     let (date, clock) = text.split_once(' ')?;
     let [year, month, day] = numbers(date, '-')?;
-    let (clock, millis) = clock.split_once('.').unwrap_or((clock, "0"));
+    let (clock, fraction) = clock.split_once('.').unwrap_or((clock, "0"));
     let [hour, minute, second] = numbers(clock, ':')?;
-    let millis: u64 = millis.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+    let millis = millis(fraction)?;
+    // Within these bounds, no sum below can overflow.
+    let is_date = (1970..=9999).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day);
+    if !is_date || hour > 23 || minute > 59 || second > 59 {
         return None;
     }
     let days = days_since_1970(year, month, day)?;
     let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
     SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(seconds * 1_000 + millis))
+}
+
+/// What follows the point: `5` is half a second. Finer digits are dropped.
+fn millis(fraction: &str) -> Option<u64> {
+    if fraction.is_empty() || !fraction.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    fraction.bytes().chain(*b"00").take(3).try_fold(0, |sum, digit| Some(sum * 10 + u64::from(digit - b'0')))
 }
 
 fn numbers(text: &str, separator: char) -> Option<[u64; 3]> {
@@ -67,6 +77,36 @@ mod tests {
         assert_eq!(seconds("1970-01-01 00:00:00.000"), Some(0));
         assert_eq!(seconds("2000-02-29 00:00:01.000"), Some(951_782_401));
         assert_eq!(seconds("2026-12-25 06:06:45.585"), Some(1_798_178_805));
+    }
+
+    #[test]
+    fn a_fraction_of_a_second_is_read_by_its_place() {
+        let millis = |text: &str| {
+            let at = parse(format!("C:\\a.exe|1970-01-01 00:00:00{text}").as_bytes())?.pop()?.at;
+            Some(at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis())
+        };
+        assert_eq!(millis(""), Some(0));
+        assert_eq!(millis(".5"), Some(500));
+        assert_eq!(millis(".05"), Some(50));
+        assert_eq!(millis(".585"), Some(585));
+        assert_eq!(millis(".5859999"), Some(585));
+        for bad in [".", ".+5", ".5x", ".-1"] {
+            assert_eq!(millis(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn impossible_numbers_are_unknown() {
+        for bad in [
+            "2026-12-25 06:06:60",
+            "2026-12-25 06:06:18446744073709551615",
+            "18446744073709551615-12-25 06:06:45",
+            "100000000000000-12-25 06:06:45",
+            "2026-00-01 00:00:00",
+            "0000-01-01 00:00:00",
+        ] {
+            assert_eq!(seconds(bad), None, "{bad}");
+        }
     }
 
     #[test]

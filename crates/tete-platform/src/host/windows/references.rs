@@ -130,8 +130,11 @@ fn texts(values: Vec<Value>) -> impl Iterator<Item = OsString> {
     values.into_iter().filter_map(Value::text)
 }
 
-fn paths(texts: impl IntoIterator<Item = OsString>) -> Vec<PathBuf> {
-    let variable =
-        |name: &str| std::env::var_os(name).as_deref().map(OsStr::to_string_lossy).map(String::from);
+/// The value of `%NAME%`.
+pub(super) fn variable(name: &str) -> Option<String> {
+    std::env::var_os(name).as_deref().map(OsStr::to_string_lossy).map(String::from)
+}
+
+pub(super) fn paths(texts: impl IntoIterator<Item = OsString>) -> Vec<PathBuf> {
     texts.into_iter().flat_map(|text| paths_in(&text.to_string_lossy(), variable)).collect()
 }

@@ -97,11 +97,16 @@ impl Cleaner {
         Some(fate)
     }
 
-    /// Is the old place certainly empty, or taken by something else?
+    /// Is the old place certainly empty, or taken by something else? `None` if
+    /// its drive is not connected, or another one is there instead.
     fn has_left(&self, item: &Item) -> Option<bool> {
-        if is_missing(&item.path)? {
-            return Some(true);
+        for place in item.path.ancestors() {
+            if is_missing(place)? {
+                continue;
+            }
+            let found = self.host.identity(place)?;
+            return (found.volume == item.identity.volume).then_some(found != item.identity);
         }
-        Some(self.host.identity(&item.path)? != item.identity)
+        None
     }
 }

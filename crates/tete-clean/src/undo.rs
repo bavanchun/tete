@@ -202,6 +202,10 @@ impl Cleaner {
                 Some(true) | None => return Err(KeptReason::Unknown),
             }
         }
+        // Then the drive itself is missing.
+        if existing.is_empty() {
+            return Err(KeptReason::Unknown);
+        }
         is_direct(&*self.host, existing.into_iter())
     }
 

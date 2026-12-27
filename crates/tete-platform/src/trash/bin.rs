@@ -8,13 +8,15 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
-use windows::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
 use windows::core::{Owned, PCWSTR, PWSTR};
 
 use crate::host::windows::files::{verbatim, wide};
-use crate::host::windows::registry::{Hive, Key};
+use crate::host::windows::registry::{Hive, Key, Value};
+
+const POLICIES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
 
 /// How much the bin of the drive that holds `path` still accepts.
 ///
@@ -26,7 +28,46 @@ pub fn room(path: &Path) -> Option<u64> {
     if !settings.enabled || disabled_by_policy().ok()? {
         return Some(0);
     }
-    Some(settings.capacity.saturating_sub(held(&root)?))
+    Some(left(settings.capacity, share_by_policy(&root).ok()?, held(&root)?))
+}
+
+/// What fits below the stricter limit. A little of it is never used: Windows
+/// also stores a note for each item, and rounds sizes up in its own way.
+fn left(capacity: u64, share: Option<u64>, held: u64) -> u64 {
+    const SPARE_PART: u64 = 100;
+    let limit = share.map_or(capacity, |share| share.min(capacity));
+    (limit - limit / SPARE_PART).saturating_sub(held)
+}
+
+/// An administrator can limit every bin to a percentage of its drive. That
+/// counts even if the settings of the bin itself say more.
+fn share_by_policy(root: &Path) -> io::Result<Option<u64>> {
+    let mut strictest: Option<u32> = None;
+    for hive in [Hive::Machine, Hive::User] {
+        let Some(key) = Key::open(hive, POLICIES)? else {
+            continue;
+        };
+        match key.value("RecycleBinSize")? {
+            Some(Value::Number(percent)) => {
+                strictest = Some(strictest.map_or(percent, |other| other.min(percent)));
+            }
+            Some(_) => return Err(io::ErrorKind::InvalidData.into()),
+            None => {}
+        }
+    }
+    let Some(percent) = strictest else {
+        return Ok(None);
+    };
+    Ok(Some(total(root)? / 100 * u64::from(percent.min(100))))
+}
+
+/// The size of the drive, or the part of it that this user may fill.
+fn total(root: &Path) -> io::Result<u64> {
+    let root = wide(root);
+    let mut total = 0;
+    // SAFETY: the path is null-terminated and the number outlives the call.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(root.as_ptr()), None, Some(&raw mut total), None) }?;
+    Ok(total)
 }
 
 /// The folder that holds the current user's items on the drive of `path`.
@@ -63,7 +104,6 @@ fn settings(root: &Path) -> io::Result<Option<Settings>> {
 }
 
 fn disabled_by_policy() -> io::Result<bool> {
-    const POLICIES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
     for hive in [Hive::Machine, Hive::User] {
         if let Some(key) = Key::open(hive, POLICIES)?
             && key.value("NoRecycleFiles")?.is_some()
@@ -124,5 +164,29 @@ pub fn user() -> Option<String> {
         let user = OsString::from_wide(text.as_wide());
         LocalFree(Some(HLOCAL(text.as_ptr().cast())));
         user.into_string().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIGABYTE: u64 = 1 << 30;
+
+    #[test]
+    fn the_stricter_limit_counts() {
+        let own = left(50 * GIGABYTE, None, GIGABYTE);
+        assert_eq!(left(50 * GIGABYTE, Some(80 * GIGABYTE), GIGABYTE), own);
+        assert!(left(50 * GIGABYTE, Some(5 * GIGABYTE), GIGABYTE) < 4 * GIGABYTE);
+        assert_eq!(left(50 * GIGABYTE, Some(0), 0), 0);
+    }
+
+    /// Windows also stores a note for each item and rounds sizes up. Filling
+    /// the bin to the last byte would push out the oldest items.
+    #[test]
+    fn the_bin_is_never_filled_to_the_last_byte() {
+        let room = left(50 * GIGABYTE, None, GIGABYTE);
+        assert!(room < 49 * GIGABYTE && room > 48 * GIGABYTE);
+        assert_eq!(left(50 * GIGABYTE, None, 50 * GIGABYTE), 0);
     }
 }

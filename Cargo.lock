@@ -928,6 +928,7 @@ dependencies = [
  "tempfile",
  "tete-core",
  "tete-platform",
+ "unicode-normalization",
 ]
 
 [[package]]
