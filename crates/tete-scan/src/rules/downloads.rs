@@ -45,9 +45,18 @@ pub fn installed<'a>(scan: &'a Scan) -> Vec<&'a UserFile> {
         .collect()
 }
 
-fn report(rule: &'static str, scan: &Scan, items: Vec<Item>) {
+fn report(rule: &'static str, scan: &Scan, mut items: Vec<Item>) {
+    let mut unreferenced = Vec::new();
+    // An app that repairs itself from here is no reason to stop asking about
+    // the other files.
+    items.retain(|item| {
+        let loose = scan.unreferenced(&item.path, &item.root);
+        if loose != Some(false) {
+            unreferenced.push(loose);
+        }
+        loose != Some(false)
+    });
     let age = age_of(scan, &items, MIN_DAYS);
-    let unreferenced = all(items.iter().map(|item| scan.unreferenced(&item.path, &item.root)));
     let folder: Option<PathBuf> = scan.folders.downloads.clone();
     let mut case = Case::new(
         rule,
@@ -64,20 +73,10 @@ fn report(rule: &'static str, scan: &Scan, items: Vec<Item>) {
         },
     )
     .plus(Phrase::new("Đã cài đúng bản này hoặc mới hơn", "The same or a newer version is installed"))
+    .prove(all(unreferenced), words::nothing_points_here(), words::something_points_here())
     .minus(Phrase::new("Muốn cài lại phải tải lại", "Reinstalling means downloading again"))
     .wait_while(!age.enough(), words::waiting(age), words::then_your_call(MIN_DAYS))
-    .guard(Guard {
-        min_age_days: MIN_DAYS,
-        no_installer: true,
-        unreferenced: unreferenced == Some(true),
-        ..Guard::default()
-    });
-    if unreferenced == Some(false) {
-        case = case.minus(Phrase::new(
-            "Có phần mềm còn tìm về đây khi cần sửa",
-            "An app may look for its files here to repair itself",
-        ));
-    }
+    .guard(Guard { min_age_days: MIN_DAYS, no_installer: true, unreferenced: true, ..Guard::default() });
     if let Some(folder) = &folder {
         case = case.reveal(folder);
     }
@@ -123,12 +122,27 @@ mod tests {
     }
 
     #[test]
-    fn an_install_source_says_so() {
+    fn an_installer_that_something_points_at_is_left_out() {
         let mut pc = downloaded("2.5", 15);
+        let other = program("Trình vẽ Setup", "2.4", 2 * MB as usize);
+        pc.data("home/Downloads/khác/trinh-ve.exe", &other, 15);
         pc.point_at("home/Downloads/Bộ cài");
         let finding = pc.scan(Area::Downloads).rule("win.installer.download");
-        assert!(finding.evidence.iter().any(|e| e.text.vi.contains("cần sửa")));
-        assert!(!finding.guard.unreferenced);
+        assert_eq!((finding.targets.len(), finding.bytes), (1, 2 * MB));
+        assert!(finding.targets[0].path.ends_with("khác/trinh-ve.exe"));
+        assert!(finding.guard.unreferenced);
+
+        pc.point_at("home/Downloads/khác/trinh-ve.exe");
+        assert!(pc.scan(Area::Downloads).none("win.installer.download"));
+    }
+
+    #[test]
+    fn not_knowing_what_points_here_keeps_the_question_open() {
+        let mut pc = downloaded("2.5", 15);
+        pc.host.references = None;
+        let finding = pc.scan(Area::Downloads).rule("win.installer.download");
+        assert!(finding.guard.unreferenced);
+        assert!(finding.evidence.iter().any(|e| !e.supports && e.text.en.starts_with("Could not check")));
     }
 
     #[test]

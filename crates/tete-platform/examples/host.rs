@@ -27,7 +27,7 @@ fn main() {
     timed("launches", || count(&SystemHost.launches()));
     timed("references", || {
         let references = SystemHost.references();
-        let roots = references.iter().flatten().filter(|path| path.parent().is_none()).count();
+        let roots = references.iter().flatten().filter(|to| to.path.parent().is_none()).count();
         format!("{}, whole drives: {roots}", count(&references))
     });
     timed("installer busy", || format!("{:?}", SystemHost.installer_busy()));

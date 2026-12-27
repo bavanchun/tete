@@ -284,6 +284,36 @@ mod tests {
     }
 
     #[test]
+    fn a_maker_a_place_or_a_short_name_keeps_the_folder() {
+        assert!(removed("Vẽ3").scan(Area::Leftovers).none(RULE));
+
+        let mut pc = removed("Trình Vẽ");
+        pc.install("Khác", "1", Some("Other/Trình Vẽ/bin"));
+        assert!(pc.scan(Area::Leftovers).none(RULE));
+
+        let mut pc = removed("Trình Vẽ");
+        pc.install("Khác", "1", None);
+        assert!(pc.scan(Area::Leftovers).rule(RULE).selectable());
+        pc.host.installed.as_mut().unwrap()[0].publisher = "Trình Vẽ JSC".into();
+        assert!(pc.scan(Area::Leftovers).none(RULE));
+    }
+
+    #[test]
+    fn a_folder_that_something_points_at_or_may_point_at_stays() {
+        let mut pc = removed("Trình Vẽ");
+        pc.host.references = None;
+        assert!(pc.scan(Area::Leftovers).none(RULE));
+
+        let mut pc = removed("Trình Vẽ");
+        pc.point_at("Roaming/Khác/config.db");
+        let found = pc.scan(Area::Leftovers).rule(RULE);
+        assert!(found.guard.unreferenced && found.guard.no_installer);
+        assert_eq!(found.guard.min_age_days, 30);
+        pc.point_at("Roaming/Trình Vẽ/config.db");
+        assert!(pc.scan(Area::Leftovers).none(RULE));
+    }
+
+    #[test]
     fn a_folder_with_a_sign_in_is_only_reported() {
         let pc = removed("Trình Vẽ");
         pc.file("Roaming/Trình Vẽ/Local Storage/x", MB, 60);

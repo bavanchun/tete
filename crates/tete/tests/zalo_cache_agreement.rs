@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::SystemTime;
 
 use tete_clean::Protected;
-use tete_core::host::{Folders, InstalledApp, Launch, Process};
+use tete_core::host::{Folders, InstalledApp, Launch, Process, Reference};
 use tete_core::{Area, Drive, Host, Identity};
 use tete_platform::host::SystemHost;
 use tete_scan::Event;
@@ -37,7 +37,7 @@ impl Host for FakeHost {
     fn installed(&self) -> Option<Vec<InstalledApp>> {
         Some(Vec::new())
     }
-    fn references(&self) -> Option<Vec<PathBuf>> {
+    fn references(&self) -> Option<Vec<Reference>> {
         Some(Vec::new())
     }
     fn launches(&self) -> Option<Vec<Launch>> {

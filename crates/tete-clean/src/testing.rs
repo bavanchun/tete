@@ -9,6 +9,13 @@ use tete_platform::host::SystemHost;
 
 use crate::plain::literal;
 
+/// The log of a journal in which no number is left.
+pub const LAST_NUMBER: &str = concat!(
+    r#"{"v":1,"seq":18446744073709551615,"at":"2026-12-26T10:00:00+07:00","#,
+    r#""event":"pinned","name":"a","pinned":true}"#,
+    "\n"
+);
+
 /// A new folder that disappears with everything in it.
 pub struct Scratch(PathBuf);
 

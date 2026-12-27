@@ -1,7 +1,8 @@
 //! Comparing paths, and finding out whether the system still needs one.
 
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path};
 
+use tete_core::host::{Need, Reference};
 use unicode_normalization::UnicodeNormalization;
 
 /// A path in a form that can be compared. Doubled separators, `.` and `..` are
@@ -73,12 +74,15 @@ pub fn within(path: &Path, folder: &Path) -> bool {
 }
 
 /// Every place that installers, services, tasks and shortcuts point at.
-pub struct References(Vec<Key>);
+pub struct References(Vec<(Key, Need)>);
 
 impl References {
-    pub fn new(paths: &[PathBuf]) -> Self {
-        let mut keys: Vec<Key> =
-            paths.iter().map(|path| Key::new(path)).filter(|key| !key.is_a_whole_drive()).collect();
+    pub fn new(references: &[Reference]) -> Self {
+        let mut keys: Vec<(Key, Need)> = references
+            .iter()
+            .map(|to| (Key::new(&to.path), to.need))
+            .filter(|(key, _)| !key.is_a_whole_drive())
+            .collect();
         keys.sort_unstable();
         keys.dedup();
         Self(keys)
@@ -88,13 +92,21 @@ impl References {
     /// Matches the cleaner's strict check so a finding is never offered as
     /// unreferenced if the cleaner would refuse it.
     pub fn point_at(&self, path: &Path, _root: &Path) -> bool {
+        self.need(path).is_some()
+    }
+
+    /// The most that anything which points at `path` needs it for.
+    pub fn need(&self, path: &Path) -> Option<Need> {
         let path = Key::new(path);
-        self.0.iter().any(|reference| reference.within(&path) || path.within(reference))
+        let to_it = self.0.iter().filter(|(to, _)| to.within(&path) || path.within(to));
+        to_it.map(|(_, need)| *need).max()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     fn path(parts: &[&str]) -> PathBuf {
@@ -102,10 +114,31 @@ mod tests {
         parts.iter().fold(PathBuf::from(start), |path, part| path.join(part))
     }
 
+    fn used(paths: &[PathBuf]) -> References {
+        let to = |path: &PathBuf| Reference { path: path.clone(), need: Need::Use };
+        References::new(&paths.iter().map(to).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_strongest_need_counts() {
+        let to = |parts: &[&str], need| Reference { path: path(parts), need };
+        let references = References::new(&[
+            to(&["temp", "a"], Need::Repair),
+            to(&["temp", "b"], Need::Use),
+            to(&["temp", "b", "x64"], Need::Repair),
+            to(&["temp", "c", "tool.exe"], Need::Use),
+            to(&["temp", "c", "tool.exe"], Need::Repair),
+        ]);
+        let need = |name: &str| references.need(&path(&["temp", name]));
+        assert_eq!(need("a"), Some(Need::Repair));
+        assert_eq!((need("b"), need("c")), (Some(Need::Use), Some(Need::Use)));
+        assert_eq!(need("d"), None);
+    }
+
     #[test]
     fn a_pointer_into_or_at_a_folder_counts() {
         let root = path(&["temp"]);
-        let references = References::new(&[path(&["temp", "{GUID}", "x64", "RVT"])]);
+        let references = used(&[path(&["temp", "{GUID}", "x64", "RVT"])]);
         assert!(references.point_at(&path(&["temp", "{GUID}"]), &root));
         assert!(references.point_at(&path(&["temp", "{GUID}", "x64", "RVT", "a.cab"]), &root));
         assert!(!references.point_at(&path(&["temp", "{GUID}2"]), &root));
@@ -114,7 +147,7 @@ mod tests {
     #[test]
     fn a_pointer_at_the_root_holds_everything_below_it() {
         let root = path(&["temp"]);
-        let references = References::new(std::slice::from_ref(&root));
+        let references = used(std::slice::from_ref(&root));
         assert!(references.point_at(&path(&["temp", "setup.MSI"]), &root));
         assert!(references.point_at(&path(&["temp", "wct1.tmp"]), &root));
         assert!(!references.point_at(&path(&["other", "wct1.tmp"]), &root));
@@ -137,7 +170,7 @@ mod tests {
     fn a_pointer_spelled_differently_still_counts() {
         let root = path(&["temp"]);
         let odd = path(&["temp", "sub", "..", "Ba\u{309}n ve\u{303}", "setup.msi"]);
-        let references = References::new(&[odd]);
+        let references = used(&[odd]);
         assert!(references.point_at(&path(&["temp", "B\u{1ea3}n v\u{1ebd}"]), &root));
         assert!(!references.point_at(&path(&["temp", "sub"]), &root));
     }
@@ -146,7 +179,7 @@ mod tests {
     #[test]
     fn a_pointer_at_a_whole_drive_holds_nothing() {
         let root = path(&["temp"]);
-        let references = References::new(&[path(&[]), path(&["temp", "..", ""])]);
+        let references = used(&[path(&[]), path(&["temp", "..", ""])]);
         assert!(!references.point_at(&path(&["temp", "a.tmp"]), &root));
     }
 

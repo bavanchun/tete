@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
-use tete_core::host::{Folders, InstalledApp, Launch, Process};
+use tete_core::host::{Folders, InstalledApp, Launch, Need, Process, Reference};
 use tete_core::{Area, Drive, Evidence, Finding, Group, Host, Identity, Lang, Phrase};
 
 use crate::answers::Answers;
@@ -31,7 +31,7 @@ pub struct FakeHost {
     pub drives: Vec<Drive>,
     pub processes: Option<Vec<Process>>,
     pub installed: Option<Vec<InstalledApp>>,
-    pub references: Option<Vec<PathBuf>>,
+    pub references: Option<Vec<Reference>>,
     pub launches: Option<Vec<Launch>>,
     pub installer_busy: Option<bool>,
     pub knows_open_files: bool,
@@ -40,6 +40,10 @@ pub struct FakeHost {
     cloud: Vec<PathBuf>,
     /// The second name of a file, and the first.
     twins: Vec<(PathBuf, PathBuf)>,
+    /// The system does not tell which files these are.
+    nameless: Vec<PathBuf>,
+    /// The system does not tell whether these lead elsewhere.
+    unclear: Vec<PathBuf>,
 }
 
 impl Host for FakeHost {
@@ -59,7 +63,7 @@ impl Host for FakeHost {
         self.installed.clone()
     }
 
-    fn references(&self) -> Option<Vec<PathBuf>> {
+    fn references(&self) -> Option<Vec<Reference>> {
         self.references.clone()
     }
 
@@ -73,6 +77,9 @@ impl Host for FakeHost {
 
     fn identity(&self, path: &Path) -> Option<Identity> {
         fs::symlink_metadata(path).ok()?;
+        if self.nameless.iter().any(|nameless| nameless == path) {
+            return None;
+        }
         let path = self.twins.iter().find(|(second, _)| second == path).map_or(path, |(_, first)| first);
         let mut hasher = DefaultHasher::new();
         Key::new(path).hash(&mut hasher);
@@ -84,6 +91,9 @@ impl Host for FakeHost {
     }
 
     fn detour(&self, path: &Path) -> Option<bool> {
+        if self.unclear.iter().any(|unclear| unclear == path) {
+            return None;
+        }
         let entry =
             Entry::new(path.file_name().unwrap_or_default().to_owned(), &fs::symlink_metadata(path).ok()?);
         let hidden = self.cloud.iter().any(|cloud| cloud == path);
@@ -135,6 +145,8 @@ impl Pc {
             open: Vec::new(),
             cloud: Vec::new(),
             twins: Vec::new(),
+            nameless: Vec::new(),
+            unclear: Vec::new(),
         };
         Self { now: SystemTime::now() + days(AHEAD), top, host, _base: base }
     }
@@ -212,14 +224,37 @@ impl Pc {
         self.host.cloud.push(self.path(path));
     }
 
-    /// Something in the system refers to this path.
+    /// Something in the system needs what is at this path.
     pub fn point_at(&mut self, path: &str) {
+        self.refer(path, Need::Use);
+    }
+
+    /// An installed app came from here and looks here to repair itself.
+    pub fn repairs_from(&mut self, path: &str) {
+        self.refer(path, Need::Repair);
+    }
+
+    fn refer(&mut self, path: &str, need: Need) {
         let path = self.path(path);
-        self.host.references.get_or_insert_default().push(path);
+        self.host.references.get_or_insert_default().push(Reference { path, need });
     }
 
     pub fn same_file(&mut self, first: &str, second: &str) {
         self.host.twins.push((self.path(second), self.path(first)));
+    }
+
+    pub fn hide_identity(&mut self, path: &str) {
+        self.host.nameless.push(self.path(path));
+    }
+
+    pub fn hide_detour(&mut self, path: &str) {
+        self.host.unclear.push(self.path(path));
+    }
+
+    /// Marks a file the way Windows marks one that is stored elsewhere.
+    #[cfg(windows)]
+    pub fn move_offline(&self, path: &str) {
+        run(Command::new("attrib").arg("+O").arg(self.path(path)));
     }
 
     pub fn add_drive(&mut self, path: &str) {

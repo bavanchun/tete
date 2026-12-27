@@ -20,6 +20,14 @@ use std::fmt;
 
 use tete_core::StartupApp;
 
+/// What became of an entry that was to be switched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switched {
+    Changed,
+    /// It was like this already, so nothing was written.
+    AsBefore,
+}
+
 /// Why an entry was not switched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartupError {
@@ -64,11 +72,11 @@ pub fn list() -> Vec<StartupApp> {
 /// Turns an entry on or off. Only entries whose switch is
 /// [`tete_core::Switch::Here`] can be, and the entry itself stays as it is.
 #[cfg(windows)]
-pub fn set(id: &str, enabled: bool) -> Result<(), StartupError> {
+pub fn set(id: &str, enabled: bool) -> Result<Switched, StartupError> {
     win32::set(&win32::Places::real(), id, enabled)
 }
 
 #[cfg(not(windows))]
-pub fn set(_id: &str, _enabled: bool) -> Result<(), StartupError> {
+pub fn set(_id: &str, _enabled: bool) -> Result<Switched, StartupError> {
     Err(StartupError::Unsupported)
 }

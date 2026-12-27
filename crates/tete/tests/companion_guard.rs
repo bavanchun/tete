@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use tete_clean::{Cleaner, Journal};
-use tete_core::host::{Folders, InstalledApp, Launch, Process};
+use tete_core::host::{Folders, InstalledApp, Launch, Process, Reference};
 use tete_core::{Area, Drive, ExpectedItem, Finding, Host, Identity, Trash, TrashError, TrashRef};
 use tete_platform::host::SystemHost;
 use tete_scan::Event;
@@ -57,7 +57,7 @@ impl Host for FakeHost {
     fn installed(&self) -> Option<Vec<InstalledApp>> {
         Some(Vec::new())
     }
-    fn references(&self) -> Option<Vec<PathBuf>> {
+    fn references(&self) -> Option<Vec<Reference>> {
         Some(Vec::new())
     }
     fn launches(&self) -> Option<Vec<Launch>> {

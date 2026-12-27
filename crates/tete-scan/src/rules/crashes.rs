@@ -127,4 +127,26 @@ mod tests {
         let found = pc.scan(Area::CrashReports);
         assert_eq!(found.rule("win.crashdump").group, Group::Review);
     }
+
+    #[test]
+    fn a_report_that_is_open_or_needed_is_not_junk() {
+        const REPORT: &str = "Local/Microsoft/Windows/WER/ReportArchive/AppCrash_1/Report.wer";
+        type Doubt = fn(&mut Pc);
+        let doubts: [Doubt; 4] = [
+            |pc| pc.hold(REPORT),
+            |pc| pc.point_at(REPORT),
+            |pc| pc.host.references = None,
+            |pc| pc.host.knows_open_files = false,
+        ];
+        for (index, doubt) in doubts.into_iter().enumerate() {
+            let mut pc = Pc::new();
+            pc.file(REPORT, 2 * MB, 60);
+            let junk = pc.scan(Area::CrashReports).rule("win.crashdump");
+            assert_eq!(junk.group, Group::Junk);
+            assert_eq!((junk.guard.min_age_days, junk.guard.unreferenced), (30, true));
+            doubt(&mut pc);
+            let found = pc.scan(Area::CrashReports).rule("win.crashdump");
+            assert_eq!(found.group, Group::Review, "{index}");
+        }
+    }
 }

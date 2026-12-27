@@ -1,6 +1,8 @@
 //! What the shortcuts on the desktop and in the Start menu open.
 
 use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -18,8 +20,8 @@ use crate::host::commands::expand;
 /// The longest command line that Windows starts.
 const LONGEST: usize = 32_768;
 
-/// `None` if one of the folders cannot be listed, or if shortcuts cannot be
-/// read at all.
+/// `None` if one of the folders cannot be listed, or if one of the shortcuts
+/// cannot be read.
 pub fn targets() -> Option<Vec<PathBuf>> {
     const START_MENU: &str = r"Microsoft\Windows\Start Menu";
     let folders = folders();
@@ -74,7 +76,7 @@ impl Shortcut {
 fn collect(folder: &Path, files: &mut Vec<PathBuf>) -> Option<()> {
     let entries = match folder.read_dir() {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(()),
         Err(_) => return None,
     };
     for entry in entries {
@@ -95,18 +97,24 @@ fn collect(folder: &Path, files: &mut Vec<PathBuf>) -> Option<()> {
 }
 
 /// Reads the shortcut without resolving it, so nothing is searched or changed.
-/// `Ok(None)` for one that cannot be loaded: Windows cannot open it either.
+/// `Ok(None)` for one that is damaged: Windows cannot open it either. One that
+/// is only out of reach right now is an error, because it may open anything.
 fn read(file: &Path) -> windows::core::Result<Option<Shortcut>> {
-    let file = wide(file);
+    let link = match load(file)? {
+        Ok(link) => link,
+        Err(error) => match is_readable(file) {
+            Ok(()) => match load(file)? {
+                Ok(link) => link,
+                Err(_) => return Ok(None),
+            },
+            Err(gone) if gone.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(error),
+        },
+    };
     let mut buffer = vec![0u16; LONGEST];
-    // SAFETY: COM is initialised on this thread by `in_apartment`, the file
-    // name is null-terminated, and the buffer carries its own length.
+    // SAFETY: COM is initialised on this thread by `in_apartment`, and the
+    // buffer carries its own length.
     unsafe {
-        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-        let stored: IPersistFile = link.cast()?;
-        if stored.Load(PCWSTR(file.as_ptr()), STGM_READ).is_err() {
-            return Ok(None);
-        }
         // Shortcuts to things that are no files have no path.
         let program = match link.GetPath(&mut buffer, std::ptr::null_mut(), 0) {
             Ok(()) => text(&buffer),
@@ -119,6 +127,27 @@ fn read(file: &Path) -> windows::core::Result<Option<Shortcut>> {
     }
 }
 
+/// The outer error says that shortcuts cannot be read at all, the inner one
+/// that this file cannot.
+fn load(file: &Path) -> windows::core::Result<windows::core::Result<IShellLinkW>> {
+    let file = wide(file);
+    // SAFETY: COM is initialised on this thread by `in_apartment`, and the
+    // file name is null-terminated and outlives the call.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let stored: IPersistFile = link.cast()?;
+        Ok(stored.Load(PCWSTR(file.as_ptr()), STGM_READ).map(|()| link))
+    }
+}
+
+/// Can the contents be read? Opening alone does not tell, for example if they
+/// lie in the cloud or if a part is locked.
+fn is_readable(file: &Path) -> io::Result<()> {
+    /// Far more than any shortcut takes.
+    const MOST_BYTES: u64 = 1 << 20;
+    io::copy(&mut File::open(file)?.take(MOST_BYTES), &mut io::sink()).map(|_| ())
+}
+
 fn text(buffer: &[u16]) -> OsString {
     let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
     OsString::from_wide(&buffer[..end])
@@ -127,6 +156,7 @@ fn text(buffer: &[u16]) -> OsString {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
 
     use super::super::files::real;
     use super::*;
@@ -196,7 +226,15 @@ mod tests {
         });
         assert_eq!(found.unwrap().unwrap(), Some(wanted));
 
+        // What it opens is not known, which is not the same as nothing.
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        assert!(in_apartment(|| read(&file)).unwrap().is_err());
+        drop(held);
+
         fs::write(&file, "no shortcut").unwrap();
+        assert_eq!(in_apartment(|| read(&file)).unwrap().unwrap(), None);
+        // It went away after the folder was listed.
+        fs::remove_file(&file).unwrap();
         assert_eq!(in_apartment(|| read(&file)).unwrap().unwrap(), None);
     }
 }

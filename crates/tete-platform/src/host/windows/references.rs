@@ -8,6 +8,8 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::PathBuf;
 
+use tete_core::host::{Need, Reference};
+
 use super::installed::entries;
 use super::installer::pending_renames;
 use super::registry::{Hive, Key, Value};
@@ -30,12 +32,22 @@ const RUN: [(Hive, &str); 6] = [
     (Hive::User, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
 ];
 
-pub fn references() -> Option<Vec<PathBuf>> {
+type Source = fn() -> io::Result<Vec<PathBuf>>;
+
+pub fn references() -> Option<Vec<Reference>> {
+    const SOURCES: [(Need, Source); 6] = [
+        (Need::Repair, msi_sources),
+        (Need::Repair, install_sources),
+        (Need::Use, uninstallers),
+        (Need::Use, services),
+        (Need::Use, run_keys),
+        (Need::Use, renames),
+    ];
     let mut found = Vec::new();
-    for source in [msi_sources, uninstallers, services, run_keys, renames] {
-        found.extend(source().ok()?);
+    for (need, source) in SOURCES {
+        found.extend(source().ok()?.into_iter().map(|path| Reference { path, need }));
     }
-    found.extend(shortcuts::targets()?);
+    found.extend(shortcuts::targets()?.into_iter().map(|path| Reference { path, need: Need::Use }));
     found.sort_unstable();
     found.dedup();
     Some(found)
@@ -65,19 +77,27 @@ fn msi_sources() -> io::Result<Vec<PathBuf>> {
     Ok(paths(found))
 }
 
+/// Where each installed app came from.
+fn install_sources() -> io::Result<Vec<PathBuf>> {
+    noted_by_apps(&["InstallSource"])
+}
+
+/// What it takes to run, change and remove the installed apps.
 fn uninstallers() -> io::Result<Vec<PathBuf>> {
-    const NAMES: [&str; 7] = [
+    noted_by_apps(&[
         "InstallLocation",
-        "InstallSource",
         "UninstallString",
         "QuietUninstallString",
         "ModifyPath",
         "BundleCachePath",
         "DisplayIcon",
-    ];
+    ])
+}
+
+fn noted_by_apps(names: &[&str]) -> io::Result<Vec<PathBuf>> {
     let found = entries(|_, entry| {
         let mut texts = Vec::new();
-        for name in NAMES {
+        for name in names {
             texts.extend(entry.text(name)?);
         }
         Ok(texts)

@@ -278,3 +278,92 @@ fn parts(mut items: Vec<Item>) -> Vec<Part> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::answers::Answers;
+    use crate::testing::{MB, Pc};
+    use crate::walk::measure;
+
+    fn word() -> Phrase {
+        Phrase::same("x")
+    }
+
+    /// The group that such a case ends in when it is about one harmless folder,
+    /// and how much of it is offered.
+    fn ends_as(best: Group, evidence: fn(Case) -> Case) -> Option<(Group, usize)> {
+        let pc = Pc::new();
+        pc.file("Local/Vendor/Cache/a", 2 * MB, 9);
+        let stop = AtomicBool::new(false);
+        let answers = Answers::default();
+        let scan = Scan::new(&pc.host, pc.now, &stop, &|_| {}, &answers);
+        let path = pc.path("Local/Vendor/Cache");
+        let tree = measure(&scan, std::slice::from_ref(&path)).remove(0);
+        let item = Item::new(&pc.path("Local"), path, tree);
+        let text = Text { name: word(), about: word(), reason: word(), outcome: word() };
+        let case = evidence(Case::new("test", Area::Temp, best, text));
+        case.finding(&scan, vec![item]).map(|finding| (finding.group, finding.targets.len()))
+    }
+
+    #[test]
+    fn everything_that_was_asked_for_has_to_be_there() {
+        let proven: fn(Case) -> Case = |case| case.prove(Some(true), word(), word());
+        for best in [Group::Junk, Group::Cache, Group::Review] {
+            assert_eq!(ends_as(best, proven), Some((best, 1)));
+        }
+        let harmless: fn(Case) -> Case = |case| case.plus(word()).caveat(word());
+        assert_eq!(ends_as(Group::Junk, harmless), Some((Group::Junk, 1)));
+        let doubts: [fn(Case) -> Case; 4] = [
+            |case| case.prove(Some(false), word(), word()),
+            |case| case.prove(None, word(), word()),
+            |case| case.minus(word()),
+            // What is proven afterwards does not make up for it.
+            |case| case.prove(None, word(), word()).prove(Some(true), word(), word()),
+        ];
+        for doubt in doubts {
+            assert_eq!(ends_as(Group::Junk, doubt), Some((Group::Review, 1)));
+            assert_eq!(ends_as(Group::Cache, doubt), Some((Group::Review, 1)));
+            // This one is a claim about a person, so doubt means silence.
+            assert_eq!(ends_as(Group::Unused, doubt), None);
+        }
+        assert_eq!(ends_as(Group::Unused, proven).map(|(group, _)| group), Some(Group::Unused));
+    }
+
+    #[test]
+    fn a_case_that_is_closed_after_a_stop_says_nothing() {
+        let pc = Pc::new();
+        let stop = AtomicBool::new(false);
+        let answers = Answers::default();
+        let reported = AtomicUsize::new(0);
+        let count = |_| {
+            reported.fetch_add(1, Ordering::Relaxed);
+        };
+        let scan = Scan::new(&pc.host, pc.now, &stop, &count, &answers);
+        let close = || {
+            let item = Item::new(&pc.path("Local"), pc.path("Local/a"), Tree::known(2 * MB));
+            let text = Text { name: word(), about: word(), reason: word(), outcome: word() };
+            Case::new("test", Area::Temp, Group::Hold, text).close(&scan, vec![item]);
+            reported.load(Ordering::Relaxed)
+        };
+        assert_eq!(close(), 1);
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(close(), 1);
+    }
+
+    #[test]
+    fn what_has_to_wait_or_is_only_reported_is_not_offered() {
+        let waits: fn(Case) -> Case = |case| case.wait_while(true, word(), word());
+        for best in [Group::Junk, Group::Cache, Group::Review] {
+            assert_eq!(ends_as(best, waits), Some((Group::Hold, 0)));
+        }
+        assert_eq!(
+            ends_as(Group::Junk, |case| case.wait_while(false, word(), word())),
+            Some((Group::Junk, 1))
+        );
+        assert_eq!(ends_as(Group::Hold, |case| case), Some((Group::Hold, 0)));
+        assert_eq!(ends_as(Group::Review, |case| case.action(Action::Report)), Some((Group::Review, 0)));
+    }
+}

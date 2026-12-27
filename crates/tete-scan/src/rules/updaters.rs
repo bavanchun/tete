@@ -94,6 +94,7 @@ mod tests {
         assert_eq!(found.group, Group::Review);
         assert!(found.selectable());
         assert!(found.evidence[0].supports);
+        assert_eq!((found.guard.min_age_days, found.guard.no_installer), (7, true));
         let found = updater(2).scan(Area::Temp).rule("win.app.updater");
         assert_eq!(found.group, Group::Hold);
     }

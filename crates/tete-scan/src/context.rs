@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::SystemTime;
 
-use tete_core::host::{Folders, InstalledApp, Launch, Process};
-use tete_core::{Drive, Finding, Host, Target};
+use tete_core::host::{Folders, InstalledApp, Launch, Need, Process};
+use tete_core::{Drive, ExpectedFile, FileEntry, Finding, Host, Identity, Target};
 
 use crate::answers::Answers;
 use crate::pool;
@@ -154,6 +154,11 @@ impl<'a> Scan<'a> {
         Some(!self.references()?.point_at(path, root))
     }
 
+    /// Do only repairs and updates of installed apps look for this?
+    pub fn only_for_repairs(&self, path: &Path) -> Option<bool> {
+        Some(self.references()?.need(path) == Some(Need::Repair))
+    }
+
     /// Which of these files does no other program hold open? The answers are in
     /// the order of the question.
     pub fn free(&self, files: &[PathBuf]) -> Vec<Option<bool>> {
@@ -163,7 +168,7 @@ impl<'a> Scan<'a> {
             .collect()
     }
 
-    pub fn identity(&self, path: &Path) -> Option<tete_core::Identity> {
+    pub fn identity(&self, path: &Path) -> Option<Identity> {
         self.host.identity(path)
     }
 
@@ -205,9 +210,23 @@ impl<'a> Scan<'a> {
             bytes: tree.bytes,
             files: tree.files,
             newest: tree.newest().ok_or(Refusal::Unknown)?,
-            entries: tree.entries.clone(),
+            entries: self.identified(path, &tree.entries).ok_or(Refusal::Unknown)?,
             companion: None,
         })
+    }
+
+    /// The files of a tree with their identities. Another file may take the
+    /// place of one of them before it is cleaned, and look the same.
+    fn identified(&self, top: &Path, files: &[FileEntry]) -> Option<Vec<ExpectedFile>> {
+        let identity = |entry: &FileEntry| match entry.path.as_os_str().is_empty() {
+            true => self.host.identity(top),
+            false => self.host.identity(&top.join(&entry.path)),
+        };
+        let found = pool::each(self.stop, files, &identity);
+        let file = |(entry, identity): (&FileEntry, Option<Option<Identity>>)| {
+            Some(ExpectedFile { entry: entry.clone(), identity: identity?? })
+        };
+        files.iter().zip(found).map(file).collect()
     }
 }
 
@@ -215,16 +234,109 @@ impl<'a> Scan<'a> {
 mod tests {
     use super::*;
     use crate::testing::Pc;
-    use crate::walk::measure;
+    use crate::walk::{Entry, measure};
 
-    /// Would this be allowed as a target of a rule that works in `root`?
-    fn allowed(pc: &Pc, root: &str, path: &str) -> bool {
+    fn with_scan<T>(pc: &Pc, ask: impl FnOnce(&Scan) -> T) -> T {
         let stop = AtomicBool::new(false);
         let answers = Answers::default();
         let scan = Scan::new(&pc.host, pc.now, &stop, &|_| {}, &answers);
+        std::thread::scope(|threads| {
+            answers.ask(&pc.host, threads);
+            ask(&scan)
+        })
+    }
+
+    /// What is said to this as a target of a rule that works in `root`.
+    fn verdict(pc: &Pc, root: &str, path: &str) -> Result<(), Refusal> {
         let (root, path) = (pc.path(root), pc.path(path));
-        let trees = measure(&scan, std::slice::from_ref(&path));
-        scan.target(&root, &path, &trees[0]).is_ok()
+        with_scan(pc, |scan| {
+            let trees = measure(scan, std::slice::from_ref(&path));
+            scan.target(&root, &path, &trees[0]).map(|_| ())
+        })
+    }
+
+    fn allowed(pc: &Pc, root: &str, path: &str) -> bool {
+        verdict(pc, root, path).is_ok()
+    }
+
+    #[test]
+    fn a_target_needs_an_answer_to_every_question() {
+        type Gap = fn(&mut Pc);
+        let gaps: [(Gap, Refusal); 6] = [
+            (|pc| pc.host.folders.documents = None, Refusal::Unknown),
+            (|pc| pc.hide_detour("Local/Vendor"), Refusal::Unknown),
+            (|pc| pc.hide_identity("Local/Vendor/Cache"), Refusal::Unknown),
+            (|pc| pc.hide_identity("Local/Vendor/Cache/sub/a"), Refusal::Unknown),
+            (|pc| pc.keep_in_the_cloud("Local/Vendor/Cache"), Refusal::Detour),
+            (|pc| pc.file("Local/Vendor/Cache/sub/.git/x", 1, 9), Refusal::Protected),
+        ];
+        for (index, (open, reason)) in gaps.into_iter().enumerate() {
+            let mut pc = Pc::new();
+            pc.file("Local/Vendor/Cache/sub/a", 1, 9);
+            assert!(allowed(&pc, "Local/Vendor", "Local/Vendor/Cache"));
+            open(&mut pc);
+            assert_eq!(verdict(&pc, "Local/Vendor", "Local/Vendor/Cache"), Err(reason), "{index}");
+        }
+        let pc = Pc::new();
+        pc.file("Local/Vendor/Cache/sub/a", 1, 9);
+        let _locked = pc.lock("Local/Vendor/Cache/sub");
+        assert_eq!(verdict(&pc, "Local/Vendor", "Local/Vendor/Cache"), Err(Refusal::Unknown));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_a_file_that_is_stored_elsewhere_is_no_target() {
+        let pc = Pc::new();
+        pc.file("Local/Vendor/Cache/sub/a", 1, 9);
+        assert!(allowed(&pc, "Local/Vendor", "Local/Vendor/Cache"));
+        pc.move_offline("Local/Vendor/Cache/sub/a");
+        assert_eq!(verdict(&pc, "Local/Vendor", "Local/Vendor/Cache"), Err(Refusal::Detour));
+    }
+
+    #[test]
+    fn a_folder_with_a_file_of_unknown_age_is_no_target() {
+        let pc = Pc::new();
+        pc.file("Local/Vendor/Cache/a", 1, 9);
+        let (root, path) = (pc.path("Local"), pc.path("Local/Vendor/Cache"));
+        let mut file = Entry::new("b".into(), &std::fs::metadata(path.join("a")).unwrap());
+        with_scan(&pc, |scan| {
+            let mut tree = measure(scan, std::slice::from_ref(&path)).remove(0);
+            tree.include(&Tree::of_file(&file));
+            assert!(scan.target(&root, &path, &tree).is_ok());
+            file.modified = None;
+            tree.include(&Tree::of_file(&file));
+            assert_eq!(scan.target(&root, &path, &tree).unwrap_err(), Refusal::Unknown);
+        });
+    }
+
+    #[test]
+    fn a_name_alone_says_little_without_the_list_of_files() {
+        let mut pc = Pc::new();
+        pc.file("Temp/tool/run.exe", 1, 9);
+        let folder = pc.path("Temp/tool");
+        let files = [pc.path("Temp/tool/run.exe")];
+        assert_eq!(with_scan(&pc, |scan| scan.quiet(&folder, None)), Some(true));
+        // From here on a program runs of which nobody knows the place.
+        pc.run_somewhere("other.exe");
+        assert_eq!(with_scan(&pc, |scan| scan.quiet(&folder, Some(&files))), Some(true));
+        assert_eq!(with_scan(&pc, |scan| scan.quiet(&folder, None)), None);
+        pc.run_somewhere("run.exe");
+        assert_eq!(with_scan(&pc, |scan| scan.quiet(&folder, Some(&files))), Some(false));
+        pc.host.processes = None;
+        assert_eq!(with_scan(&pc, |scan| scan.quiet(&folder, Some(&files))), None);
+    }
+
+    #[test]
+    fn only_a_file_that_is_surely_here_is_opened() {
+        let mut pc = Pc::new();
+        for name in ["here", "cloud", "unclear"] {
+            pc.file(&format!("Temp/{name}"), 1, 9);
+        }
+        pc.keep_in_the_cloud("Temp/cloud");
+        pc.hide_detour("Temp/unclear");
+        let opened = ["here", "cloud", "unclear"]
+            .map(|name| with_scan(&pc, |scan| scan.open(&pc.path(&format!("Temp/{name}"))).is_some()));
+        assert_eq!(opened, [true, false, false]);
     }
 
     #[test]
@@ -252,6 +364,33 @@ mod tests {
             pc.file(&format!("{path}/a"), 1, 9);
             assert!(!allowed(&pc, root, path), "{path}");
         }
+    }
+
+    #[test]
+    fn every_file_of_a_target_is_known_by_more_than_its_name() {
+        let mut pc = Pc::new();
+        for file in ["b", "a", "sub/c"] {
+            pc.file(&format!("Local/Vendor/Cache/{file}"), 1, 9);
+        }
+        let entries = |pc: &Pc, path: &str| {
+            let stop = AtomicBool::new(false);
+            let answers = Answers::default();
+            let scan = Scan::new(&pc.host, pc.now, &stop, &|_| {}, &answers);
+            let path = pc.path(path);
+            let trees = measure(&scan, std::slice::from_ref(&path));
+            scan.target(&pc.path("Local"), &path, &trees[0]).map(|target| target.entries)
+        };
+        let found = entries(&pc, "Local/Vendor/Cache").unwrap();
+        assert!(found.is_sorted());
+        let files = ["a", "b", "sub/c"].map(|file| pc.path(&format!("Local/Vendor/Cache/{file}")));
+        let known: Vec<_> = files.iter().map(|file| pc.host.identity(file)).collect();
+        assert_eq!(found.iter().map(|file| Some(file.identity)).collect::<Vec<_>>(), known);
+        let single = entries(&pc, "Local/Vendor/Cache/a").unwrap();
+        assert_eq!((single.len(), Some(single[0].identity)), (1, known[0]));
+
+        pc.hide_identity("Local/Vendor/Cache/sub/c");
+        assert_eq!(entries(&pc, "Local/Vendor/Cache"), Err(Refusal::Unknown));
+        assert!(entries(&pc, "Local/Vendor/Cache/a").is_ok());
     }
 
     #[test]

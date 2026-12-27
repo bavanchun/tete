@@ -147,7 +147,13 @@ fn installed_driver(scan: &Scan) -> Option<String> {
 }
 
 fn guard() -> Guard {
-    Guard { owners: APP.to_vec(), min_age_days: MIN_DAYS, no_installer: true, unreferenced: true }
+    Guard {
+        owners: APP.to_vec(),
+        min_age_days: MIN_DAYS,
+        no_installer: true,
+        unreferenced: true,
+        ..Guard::default()
+    }
 }
 
 fn report_done(scan: &Scan, root: &Path, packages: Vec<Package>) {
@@ -290,6 +296,28 @@ mod tests {
         let mut pc = driver("610.20", 8, "[]");
         pc.host.installed = None;
         assert!(pc.scan(Area::Nvidia).none("win.nvidia.ota"));
+    }
+
+    #[test]
+    fn a_package_needs_every_proof() {
+        type Doubt = fn(&mut Pc);
+        let doubts: [(Doubt, Group); 5] = [
+            (|pc| pc.host.processes = None, Group::Review),
+            (|pc| pc.host.references = None, Group::Review),
+            (|pc| pc.point_at(&format!("{BASE}/ota-artifacts/grd/{ID}")), Group::Review),
+            (|pc| pc.host.installer_busy = None, Group::Review),
+            (|pc| pc.host.installer_busy = Some(true), Group::Hold),
+        ];
+        for (index, (doubt, group)) in doubts.into_iter().enumerate() {
+            let mut pc = driver("610.20", 8, "[]");
+            let junk = pc.scan(Area::Nvidia).rule("win.nvidia.ota");
+            assert_eq!((junk.group, junk.guard), (Group::Junk, super::guard()));
+            doubt(&mut pc);
+            assert_eq!(pc.scan(Area::Nvidia).rule("win.nvidia.ota").group, group, "{index}");
+        }
+        let guard = super::guard();
+        assert_eq!((guard.owners, guard.min_age_days), (super::APP.to_vec(), 7));
+        assert!(guard.no_installer && guard.unreferenced);
     }
 
     #[test]

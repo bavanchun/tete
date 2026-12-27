@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use crate::host::Identity;
+use crate::host::{ExpectedFile, Identity};
 use crate::text::Phrase;
 
 /// How sure Tê Tê is about a finding, from most to least removable.
@@ -123,8 +123,8 @@ pub struct Target {
     pub files: u64,
     /// The newest creation or write time anywhere inside.
     pub newest: SystemTime,
-    /// Every file inside the target as scanned, sorted.
-    pub entries: Vec<FileEntry>,
+    /// Every file inside the target as scanned, and which one it was, sorted.
+    pub entries: Vec<ExpectedFile>,
     /// Another file that must still be intact before this target may go.
     pub companion: Option<Companion>,
 }
@@ -139,6 +139,9 @@ pub struct Guard {
     pub no_installer: bool,
     /// Refuse if the system still points at the target.
     pub unreferenced: bool,
+    /// Refuse if anything needs the target for more than repairs. Says less
+    /// than `unreferenced`.
+    pub only_for_repairs: bool,
 }
 
 /// What pressing Enter on a finding does.

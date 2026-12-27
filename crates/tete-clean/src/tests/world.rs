@@ -5,11 +5,11 @@ use std::fs::{self, FileTimes, Metadata, OpenOptions};
 use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use tete_core::host::{Folders, InstalledApp, Launch, Process};
+use tete_core::host::{Folders, InstalledApp, Launch, Need, Process, Reference};
 use tete_core::{
     Action, Area, Drive, ExpectedFile, ExpectedItem, FileEntry, Finding, Group, Guard, Host, Identity,
     Phrase, Target, Trash, TrashError, TrashRef,
@@ -27,7 +27,7 @@ pub struct Knobs {
     pub folders: Folders,
     pub drives: Vec<Drive>,
     pub processes: Option<Vec<Process>>,
-    pub references: Option<Vec<PathBuf>>,
+    pub references: Option<Vec<Reference>>,
     pub installer_busy: Option<bool>,
     pub identity: HashMap<PathBuf, Option<Identity>>,
     pub in_use: HashMap<PathBuf, Option<bool>>,
@@ -72,7 +72,7 @@ impl Host for FakeHost {
     fn installed(&self) -> Option<Vec<InstalledApp>> {
         None
     }
-    fn references(&self) -> Option<Vec<PathBuf>> {
+    fn references(&self) -> Option<Vec<Reference>> {
         self.set().references.clone()
     }
     fn launches(&self) -> Option<Vec<Launch>> {
@@ -107,6 +107,8 @@ pub enum Mood {
     Panics,
     /// Moves the item and does not know where to.
     Forgets,
+    /// Gives a file a second name in the bin and leaves the first one.
+    Links,
 }
 
 /// A bin that is a folder.
@@ -116,6 +118,8 @@ pub struct FakeTrash {
     pub mood: Mutex<Mood>,
     /// Every path that arrived.
     pub log: Mutex<Vec<PathBuf>>,
+    /// Does not say what it holds.
+    pub silent: AtomicBool,
 }
 
 impl FakeTrash {
@@ -158,6 +162,10 @@ impl Trash for FakeTrash {
         if contents(path)? != expected.contents {
             return Err(TrashError::Changed);
         }
+        if mood == Mood::Links {
+            fs::hard_link(literal(path), self.place(&item)).unwrap();
+            return Ok(item);
+        }
         if let Err(error) = fs::rename(literal(path), self.place(&item)) {
             return Err(TrashError::Other(error.to_string()));
         }
@@ -170,8 +178,11 @@ impl Trash for FakeTrash {
     }
     fn restore(&self, item: &TrashRef, original: &Path) -> Result<(), TrashError> {
         let mood = self.mood.lock().unwrap().clone();
-        if let Mood::Refuses(error) = mood {
-            return Err(error);
+        if let Mood::Refuses(error) = &mood {
+            return Err(error.clone());
+        }
+        if mood == Mood::Pretends {
+            return Ok(());
         }
         assert!(!original.exists(), "asked to replace something");
         fs::create_dir_all(original.parent().unwrap()).unwrap();
@@ -180,8 +191,11 @@ impl Trash for FakeTrash {
     }
     fn purge(&self, item: &TrashRef) -> Result<(), TrashError> {
         let mood = self.mood.lock().unwrap().clone();
-        if let Mood::Refuses(error) = mood {
-            return Err(error);
+        if let Mood::Refuses(error) = &mood {
+            return Err(error.clone());
+        }
+        if mood == Mood::Pretends {
+            return Ok(());
         }
         let place = self.place(item);
         if place.is_dir() {
@@ -189,10 +203,10 @@ impl Trash for FakeTrash {
         } else {
             fs::remove_file(place).unwrap();
         }
-        Ok(())
+        if mood == Mood::Panics { Err(TrashError::Other("panic".into())) } else { Ok(()) }
     }
     fn holds(&self, item: &TrashRef) -> Option<bool> {
-        Some(self.place(item).exists())
+        (!self.silent.load(Ordering::Relaxed)).then(|| self.place(item).exists())
     }
     fn holds_identity(&self, item: &TrashRef, expected: Identity) -> Option<bool> {
         if !self.holds(item)? {
@@ -267,7 +281,7 @@ impl World {
             folders,
             drives: vec![Drive { name: "test".into(), root: drive, total: 1, free: 1, system: true }],
             processes: Some(vec![process("explorer.exe", Some(r"X:\explorer.exe"))]),
-            references: Some(vec![PathBuf::from(r"X:\Apps\app.exe")]),
+            references: Some(vec![needs(Path::new(r"X:\Apps\app.exe"))]),
             installer_busy: Some(false),
             identity: HashMap::new(),
             in_use: HashMap::new(),
@@ -280,6 +294,7 @@ impl World {
             room: Mutex::new(Some(1 << 30)),
             mood: Mutex::default(),
             log: Mutex::default(),
+            silent: AtomicBool::new(false),
         };
         Self { scratch, host: Arc::new(host), trash: Arc::new(trash), root }
     }
@@ -317,11 +332,14 @@ impl World {
         let inside = everything(path);
         let found: Vec<_> = inside.iter().map(|path| fs::symlink_metadata(literal(path)).unwrap()).collect();
         let files = || found.iter().filter(|found| found.is_file());
-        let mut entries: Vec<FileEntry> = inside
+        let mut entries: Vec<ExpectedFile> = inside
             .iter()
             .zip(&found)
             .filter(|(_, meta)| meta.is_file())
-            .map(|(file, meta)| entry(path, file, meta))
+            .map(|(file, meta)| ExpectedFile {
+                entry: entry(path, file, meta),
+                identity: SystemHost.identity(file).unwrap(),
+            })
             .collect();
         entries.sort();
         Target {
@@ -401,10 +419,21 @@ pub fn finding(targets: Vec<Target>) -> Finding {
         files: targets.iter().map(|target| target.files).sum(),
         largest: Vec::new(),
         targets,
-        guard: Guard { owners: vec![OWNER], min_age_days: 7, no_installer: true, unreferenced: true },
+        guard: Guard {
+            owners: vec![OWNER],
+            min_age_days: 7,
+            no_installer: true,
+            unreferenced: true,
+            only_for_repairs: true,
+        },
         action: Action::Recycle,
         reveal: None,
     }
+}
+
+/// Something in the system does not work without this path.
+pub fn needs(path: &Path) -> Reference {
+    Reference { path: path.to_path_buf(), need: Need::Use }
 }
 
 pub fn process(name: &str, path: Option<&str>) -> Process {

@@ -86,15 +86,15 @@ fn an_entry_is_switched_off_and_on_again() {
     assert_eq!((entry.scope, entry.switch), (Scope::User, Switch::Here));
 
     // On already, so there is nothing to record.
-    assert_eq!(set(&sandbox.places, &entry.id, true), Ok(()));
+    assert_eq!(set(&sandbox.places, &entry.id, true), Ok(Switched::AsBefore));
     assert_eq!(sandbox.recorded("Run", "Sample"), None);
 
-    assert_eq!(set(&sandbox.places, &entry.id, false), Ok(()));
+    assert_eq!(set(&sandbox.places, &entry.id, false), Ok(Switched::Changed));
     let off = sandbox.recorded("Run", "Sample").unwrap();
     assert_eq!((off.len(), off[0]), (12, 3));
     assert!(!sandbox.entries()[0].enabled);
 
-    assert_eq!(set(&sandbox.places, &entry.id, true), Ok(()));
+    assert_eq!(set(&sandbox.places, &entry.id, true), Ok(Switched::Changed));
     let on = sandbox.recorded("Run", "Sample").unwrap();
     assert_eq!(on, [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert!(sandbox.entries()[0].enabled);
@@ -113,7 +113,7 @@ fn a_file_in_the_startup_folder_can_be_switched() {
     assert_eq!(listed[0].id, "user-folder:tool.cmd");
     assert_eq!(listed[0].name, "tool");
 
-    assert_eq!(set(&sandbox.places, &listed[0].id, false), Ok(()));
+    assert_eq!(set(&sandbox.places, &listed[0].id, false), Ok(Switched::Changed));
     let off = sandbox.recorded("StartupFolder", "tool.cmd").unwrap();
     assert_eq!(off[0], 3);
     assert!(!sandbox.entries()[0].enabled);

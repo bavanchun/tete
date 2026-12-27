@@ -511,6 +511,33 @@ mod tests {
     }
 
     #[test]
+    fn one_part_that_is_unread_or_undated_counts_for_the_whole() {
+        let good = Tree::of_file(&plain_file(1));
+        let mut tree = Tree::of_file(&plain_file(1));
+        tree.merge(&good);
+        assert!(tree.whole() && tree.newest().is_some());
+        let undated = Tree::of_file(&Entry { modified: None, ..plain_file(1) });
+        tree.merge(&undated);
+        assert!(tree.whole() && tree.newest().is_none());
+        let unread = Tree { whole: false, ..Tree::default() };
+        tree.merge(&unread);
+        tree.merge(&good);
+        assert!(!tree.whole() && tree.newest().is_none());
+    }
+
+    #[test]
+    fn a_sum_that_a_stop_cut_short_is_not_whole() {
+        let pc = Pc::new();
+        pc.file("Temp/a/b", 1, 9);
+        let stop = AtomicBool::new(false);
+        let answers = Answers::default();
+        let scan = Scan::new(&pc.host, pc.now, &stop, &|_| {}, &answers);
+        assert!(measure(&scan, &[pc.path("Temp/a")])[0].whole());
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(!measure(&scan, &[pc.path("Temp/a")])[0].whole());
+    }
+
+    #[test]
     fn what_cannot_be_asked_about_counts_as_skipped() {
         let pc = Pc::new();
         let stop = AtomicBool::new(false);

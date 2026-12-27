@@ -28,7 +28,11 @@ pub fn run(scan: &Scan, temp: &Path, folders: Vec<PathBuf>) -> Vec<Item> {
             continue;
         }
         if scan.unreferenced(&item.path, temp) == Some(false) {
-            sources.push(item);
+            // What something else needs as well is simply left out, a tool
+            // that a shortcut opens for example.
+            if scan.only_for_repairs(&item.path) == Some(true) {
+                sources.push(item);
+            }
         } else if is_autodesk_bootstrap(&item) {
             bootstrap.push(item);
         } else if item.name.eq_ignore_ascii_case("odis_download_dest") {
@@ -148,7 +152,12 @@ fn report_sources(scan: &Scan, temp: &Path, items: Vec<Item>) {
                 "Tê Tê does not count this as junk, even though it sits in a temporary folder.",
             ),
         )
-        .guard(Guard { min_age_days: MIN_DAYS, no_installer: true, ..Guard::default() })
+        .guard(Guard {
+            min_age_days: MIN_DAYS,
+            no_installer: true,
+            only_for_repairs: true,
+            ..Guard::default()
+        })
         .reveal(temp)
         .close(scan, items);
 }
@@ -218,7 +227,7 @@ fn report_downloads(scan: &Scan, temp: &Path, items: Vec<Item>) {
                 "Thư mục odis_download_dest trong thư mục tạm.",
                 "The odis_download_dest folder among the temporary files.",
             ),
-            reason: Phrase::new("hãng không nói rõ", "not explained by Autodesk"),
+            reason: Phrase::new("hãng không nói rõ", "unexplained by Autodesk"),
             outcome: Phrase::new(
                 "Lần sau cài hoặc cập nhật, Autodesk có thể phải tải lại.",
                 "Autodesk may have to download it again for the next install or update.",
@@ -366,7 +375,7 @@ fn report_others(scan: &Scan, temp: &Path, items: Vec<Item>) {
 mod tests {
     use tete_core::{Area, Group};
 
-    use super::is_scrap;
+    use super::{guard, is_scrap};
     use crate::testing::{MB, Pc};
     use crate::words;
 
@@ -376,12 +385,13 @@ mod tests {
     fn an_install_source_is_never_junk() {
         let mut pc = Pc::new();
         pc.file(&format!("{SOURCE}/x64/RVT/RVT.msi"), 9 * MB, 90);
-        pc.point_at(&format!("{SOURCE}/x64/RVT"));
+        pc.repairs_from(&format!("{SOURCE}/x64/RVT"));
         let found = pc.scan(Area::Temp);
         let source = found.rule("win.temp.source");
         assert_eq!(source.group, Group::Review);
         assert_eq!(source.reason.vi, "Revit cần để tự sửa");
-        assert!(!source.guard.unreferenced);
+        assert!(source.selectable());
+        assert!(!source.guard.unreferenced && source.guard.only_for_repairs);
         assert!(found.none("win.temp.folder"));
     }
 
@@ -398,10 +408,24 @@ mod tests {
     fn a_new_install_source_waits() {
         let mut pc = Pc::new();
         pc.file(&format!("{SOURCE}/x64/RVT/RVT.msi"), 9 * MB, 1);
-        pc.point_at(&format!("{SOURCE}/x64/RVT"));
+        pc.repairs_from(&format!("{SOURCE}/x64/RVT"));
         let source = pc.scan(Area::Temp).rule("win.temp.source");
         assert_eq!(source.group, Group::Hold);
         assert!(source.targets.is_empty());
+    }
+
+    #[test]
+    fn a_folder_that_more_than_repairs_need_is_not_offered() {
+        let mut pc = Pc::new();
+        pc.file(&format!("{SOURCE}/x64/RVT/RVT.msi"), 9 * MB, 90);
+        pc.file("Temp/công cụ/run.exe", 9 * MB, 90);
+        // One shortcut starts to work in the first folder, one runs the other.
+        pc.point_at(&format!("{SOURCE}/x64"));
+        pc.point_at("Temp/công cụ/run.exe");
+        // That an app came from here as well changes nothing.
+        pc.repairs_from(SOURCE);
+        let found = pc.scan(Area::Temp);
+        assert!(!found.findings.iter().any(tete_core::Finding::selectable), "{:?}", found.findings);
     }
 
     fn bootstrap(age: i64) -> Pc {
@@ -426,6 +450,114 @@ mod tests {
         pc.hold("Temp/7z0A1B2C3D/ODIS/tool.exe");
         let found = pc.scan(Area::Temp);
         assert_eq!(found.rule("win.autodesk.bootstrap").group, Group::Review);
+    }
+
+    type Doubt = fn(&mut Pc);
+
+    #[test]
+    fn a_starter_needs_every_proof() {
+        const FILE: &str = "Temp/7z0A1B2C3D/ODIS/tool.exe";
+        let doubts: [(Doubt, Group); 5] = [
+            (|pc| pc.host.references = None, Group::Review),
+            (|pc| pc.host.knows_open_files = false, Group::Review),
+            (|pc| pc.host.installer_busy = None, Group::Review),
+            (|pc| pc.host.installer_busy = Some(true), Group::Hold),
+            (
+                |pc| std::fs::remove_dir_all(pc.path("ProgramData/Autodesk/ODIS/metadata")).unwrap(),
+                Group::Review,
+            ),
+        ];
+        for (index, (doubt, group)) in doubts.into_iter().enumerate() {
+            let mut pc = bootstrap(8);
+            let junk = pc.scan(Area::Temp).rule("win.autodesk.bootstrap");
+            assert_eq!((junk.group, junk.guard), (Group::Junk, guard()));
+            doubt(&mut pc);
+            let found = pc.scan(Area::Temp).rule("win.autodesk.bootstrap");
+            assert_eq!(found.group, group, "{index}");
+        }
+        let mut pc = bootstrap(8);
+        pc.point_at(FILE);
+        assert!(pc.scan(Area::Temp).none("win.autodesk.bootstrap"));
+    }
+
+    #[test]
+    fn the_cleaner_asks_again_about_everything_in_temp() {
+        let guard = guard();
+        assert_eq!(guard.min_age_days, 7);
+        assert!(guard.no_installer && guard.unreferenced);
+        let mut pc = Pc::new();
+        pc.file(&format!("{SOURCE}/x64/RVT/RVT.msi"), 9 * MB, 90);
+        pc.repairs_from(SOURCE);
+        let source = pc.scan(Area::Temp).rule("win.temp.source").guard;
+        assert_eq!(source.min_age_days, 7);
+        assert!(source.no_installer && source.only_for_repairs);
+    }
+
+    #[test]
+    fn what_autodesk_leaves_in_temp_is_for_the_user_to_judge_after_a_week() {
+        for (rule, folder) in [
+            ("win.autodesk.odis_download", "odis_download_dest"),
+            ("win.autodesk.rollback", "AdAppMgrRollBackBackup"),
+        ] {
+            let file = format!("Temp/{folder}/x.bin");
+            let mut pc = Pc::new();
+            pc.file(&file, 2 * MB, 8);
+            let found = pc.scan(Area::Temp).rule(rule);
+            assert_eq!((found.group, found.targets.len()), (Group::Review, 1), "{rule}");
+            assert_eq!(found.guard, guard(), "{rule}");
+            pc.point_at(&file);
+            assert!(pc.scan(Area::Temp).none(rule), "{rule}");
+
+            let pc = Pc::new();
+            pc.file(&file, 2 * MB, 6);
+            let found = pc.scan(Area::Temp).rule(rule);
+            assert_eq!((found.group, found.targets.len()), (Group::Hold, 0), "{rule}");
+        }
+    }
+
+    #[test]
+    fn scraps_need_every_proof() {
+        let doubts: [(Doubt, Group); 4] = [
+            (|pc| pc.host.references = None, Group::Review),
+            (|pc| pc.host.knows_open_files = false, Group::Review),
+            (|pc| pc.host.installer_busy = None, Group::Review),
+            (|pc| pc.host.installer_busy = Some(true), Group::Hold),
+        ];
+        for (index, (doubt, group)) in doubts.into_iter().enumerate() {
+            let mut pc = Pc::new();
+            pc.file("Temp/nsw6F50.tmp/plugin.dll", 2 * MB, 8);
+            let junk = pc.scan(Area::Temp).rule("win.temp.scraps");
+            assert_eq!((junk.group, junk.guard), (Group::Junk, guard()));
+            doubt(&mut pc);
+            assert_eq!(pc.scan(Area::Temp).rule("win.temp.scraps").group, group, "{index}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_changed_this_week_is_only_counted() {
+        let pc = Pc::new();
+        pc.file("Temp/nsw6F50.tmp/plugin.dll", 2 * MB, 6);
+        pc.file("Temp/công việc/a.dat", 2 * MB, 6);
+        let found = pc.scan(Area::Temp);
+        assert!(found.none("win.temp.scraps") && found.none("win.temp.folder"));
+        assert_eq!(found.rule("win.temp.recent").bytes, 4 * MB);
+
+        let pc = Pc::new();
+        pc.file("Temp/công việc/a.dat", 2 * MB, 8);
+        let old = pc.scan(Area::Temp).rule("win.temp.folder");
+        assert_eq!((old.targets.len(), old.guard), (1, guard()));
+    }
+
+    #[test]
+    fn a_folder_with_too_many_files_to_ask_about_is_not_junk() {
+        let pc = Pc::new();
+        pc.file("Temp/nsw6F50.tmp/plugin.dll", 2 * MB, 30);
+        for index in 1..2_000 {
+            pc.file(&format!("Temp/nsw6F50.tmp/{index}"), 0, 30);
+        }
+        assert_eq!(pc.scan(Area::Temp).rule("win.temp.scraps").group, Group::Junk);
+        pc.file("Temp/nsw6F50.tmp/2000", 0, 30);
+        assert_eq!(pc.scan(Area::Temp).rule("win.temp.scraps").group, Group::Review);
     }
 
     #[test]

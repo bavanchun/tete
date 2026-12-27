@@ -34,7 +34,17 @@ pub struct Tree {
 impl Tree {
     /// Reads the whole tree or refuses. Nothing is skipped silently.
     pub fn read(host: &dyn Host, protected: &Protected, top: &Path) -> Result<Self, KeptReason> {
-        let deadline = Instant::now() + LONGEST_WALK;
+        Self::read_within(host, protected, top, MOST_ENTRIES, LONGEST_WALK)
+    }
+
+    pub(crate) fn read_within(
+        host: &dyn Host,
+        protected: &Protected,
+        top: &Path,
+        most_entries: usize,
+        longest: Duration,
+    ) -> Result<Self, KeptReason> {
+        let deadline = Instant::now() + longest;
         let found = fs::symlink_metadata(literal(top)).map_err(|error| unread(&error))?;
         let mut tree = Self {
             bytes: 0,
@@ -51,7 +61,7 @@ impl Tree {
             for entry in fs::read_dir(literal(&folder)).map_err(|error| unread(&error))? {
                 let entry = entry.map_err(|error| unread(&error))?;
                 entries += 1;
-                if entries > MOST_ENTRIES || Instant::now() > deadline {
+                if entries > most_entries || Instant::now() > deadline {
                     return Err(KeptReason::Incomplete);
                 }
                 let name = entry.file_name();

@@ -457,6 +457,21 @@ mod tests {
         assert_eq!(holds_identity(&item, Identity { volume: 1, file: 3 }), Some(false));
     }
 
+    /// Only the address is read here, no bin is opened.
+    #[test]
+    fn an_item_in_the_bin_of_somebody_else_is_not_ours() {
+        let temp = std::env::temp_dir();
+        let drive = temp.ancestors().last().unwrap();
+        let Identity { volume, .. } = identity(drive).unwrap();
+        let original = drive.join("a.txt");
+        let item = drive.join(r"$Recycle.Bin\S-1-5-21-1\$RABC.txt");
+        let address = Address { identity: Identity { volume, file: 2 }, item, original: original.clone() };
+        let item = address.encode().unwrap();
+        assert_eq!(holds(&item), None);
+        assert_eq!(restore(&item, &original), Err(TrashError::Denied));
+        assert_eq!(purge(&item), Err(TrashError::Denied));
+    }
+
     #[test]
     fn leads_nowhere_else_refuses_a_dangling_junction() {
         use std::process::{Command, Stdio};

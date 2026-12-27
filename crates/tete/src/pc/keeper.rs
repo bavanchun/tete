@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 use tete_app::{Msg, Settings};
 use tete_clean::{Cleaner, Fate, Journal, JournalError, KeptReason, Progress, Purged, Report, UndoError};
 use tete_core::{Finding, Host, Identity, Phrase, RecordKind, RecordState, StartupApp, TrashError, TrashRef};
-use tete_platform::startup::{self, StartupError};
+use tete_platform::startup::{self, StartupError, Switched};
 use tete_platform::trash::SystemTrash;
 
 use super::{Outbox, words};
@@ -29,7 +29,7 @@ pub enum Job {
 /// The programs that start with the PC. A test stands in its own.
 trait Startups: Send {
     fn list(&self) -> Vec<StartupApp>;
-    fn set(&self, id: &str, enabled: bool) -> Result<(), StartupError>;
+    fn set(&self, id: &str, enabled: bool) -> Result<Switched, StartupError>;
 }
 
 struct SystemStartups;
@@ -39,7 +39,7 @@ impl Startups for SystemStartups {
         startup::list()
     }
 
-    fn set(&self, id: &str, enabled: bool) -> Result<(), StartupError> {
+    fn set(&self, id: &str, enabled: bool) -> Result<Switched, StartupError> {
         startup::set(id, enabled)
     }
 }
@@ -245,9 +245,18 @@ impl Desk {
         if !self.may_write() {
             return;
         }
-        if let Err(error) = self.startups.set(id, enabled) {
-            self.out.send(Msg::Failed(not_switched(&error)));
-            return;
+        match self.startups.set(id, enabled) {
+            Ok(Switched::Changed) => {}
+            // The list was out of date. There is nothing to undo, and undoing
+            // it would switch what was not switched here.
+            Ok(Switched::AsBefore) => {
+                self.show_startup();
+                return;
+            }
+            Err(error) => {
+                self.out.send(Msg::Failed(not_switched(&error)));
+                return;
+            }
         }
         // Without a record nothing could undo the switch later, so it does not
         // stand.
@@ -262,7 +271,7 @@ impl Desk {
     /// Puts an entry back as it was before a switch, and says how that went.
     fn take_back(&self, id: &str, enabled: bool) -> Phrase {
         match self.startups.set(id, !enabled) {
-            Ok(()) => Phrase::new(
+            Ok(_) => Phrase::new(
                 "Không ghi được lịch sử, nên mục này được để như cũ.",
                 "The log could not be written, so the entry was left as it was.",
             ),
@@ -370,7 +379,9 @@ fn not_written(error: &JournalError) -> Phrase {
         JournalError::NoSuchRecord => {
             Phrase::new("Việc này không hoàn tác được nữa.", "This can no longer be undone.")
         }
-        JournalError::Io(_) => Phrase::new("Không ghi được lịch sử.", "The log could not be written."),
+        JournalError::Refused | JournalError::Io(_) => {
+            Phrase::new("Không ghi được lịch sử.", "The log could not be written.")
+        }
     }
 }
 
@@ -396,9 +407,12 @@ mod tests {
     use super::*;
     use crate::runtime::Event;
 
-    /// Remembers what it was told to switch, and can refuse.
+    /// Remembers what it was told to switch, and can refuse. Like the real one,
+    /// it leaves an entry alone that is already as it should be.
     #[derive(Default)]
     struct FakeStartups {
+        /// Everything else is on.
+        off: std::sync::Mutex<Vec<String>>,
         refuses: bool,
         /// Refuses once this many switches went through.
         refuses_after: Option<usize>,
@@ -410,13 +424,21 @@ mod tests {
             Vec::new()
         }
 
-        fn set(&self, id: &str, enabled: bool) -> Result<(), StartupError> {
+        fn set(&self, id: &str, enabled: bool) -> Result<Switched, StartupError> {
             let mut told = self.told.lock().unwrap();
             if self.refuses || self.refuses_after.is_some_and(|most| told.len() >= most) {
                 return Err(StartupError::NotFound);
             }
+            let mut off = self.off.lock().unwrap();
+            if off.iter().any(|known| known == id) != enabled {
+                return Ok(Switched::AsBefore);
+            }
+            off.retain(|known| known != id);
+            if !enabled {
+                off.push(id.to_owned());
+            }
             told.push((id.to_owned(), enabled));
-            Ok(())
+            Ok(Switched::Changed)
         }
     }
 
@@ -544,6 +566,24 @@ mod tests {
         let heard = fixture.heard();
         assert_eq!(*told.lock().unwrap(), [("run:a".to_owned(), false)]);
         assert!(heard.iter().any(|msg| says(msg, "stayed changed")), "{heard:?}");
+    }
+
+    /// Something else switched it off since the list was read.
+    #[test]
+    fn an_entry_that_was_off_already_is_not_switched_on() {
+        let already_off = || FakeStartups { off: vec!["run:a".to_owned()].into(), ..Default::default() };
+        let startups = already_off();
+        let told = startups.told.clone();
+        let unwritten = fixture("already-unwritten", startups);
+        unwritten.desk.switch_and_record("run:a", false, disk_full);
+        assert!(told.lock().unwrap().is_empty());
+        let heard = unwritten.heard();
+        assert!(heard.iter().any(|msg| matches!(msg, Msg::Startup(_))), "{heard:?}");
+
+        // Undoing what was not done here would switch it on.
+        let written = fixture("already-written", already_off());
+        written.run(switch_off());
+        assert!(written.desk.journal.records().is_empty());
     }
 
     #[test]

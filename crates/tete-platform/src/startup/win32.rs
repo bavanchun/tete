@@ -16,7 +16,7 @@ use windows::Win32::System::Registry::{
 use self::registry::Key;
 use super::approved::{self, Approval};
 use super::entry::{self, Found};
-use super::{StartupError, command};
+use super::{StartupError, Switched, command};
 use crate::host::SystemHost;
 use crate::host::windows::com::in_apartment;
 
@@ -199,7 +199,7 @@ fn command_line(program: &str, arguments: &str) -> String {
 }
 
 /// Switches one of the user's own entries by writing its record, and only that.
-pub fn set(places: &Places, id: &str, enabled: bool) -> Result<(), StartupError> {
+pub fn set(places: &Places, id: &str, enabled: bool) -> Result<Switched, StartupError> {
     let (source, name) = id.split_once(':').ok_or(StartupError::NotFound)?;
     let (approved, exists) = match source {
         USER_RUN => ("Run", has_run_value(places, name)?),
@@ -221,10 +221,11 @@ pub fn set(places: &Places, id: &str, enabled: bool) -> Result<(), StartupError>
         None => None,
     };
     if previous.is_none_or(Approval::enabled) == enabled {
-        return Ok(());
+        return Ok(Switched::AsBefore);
     }
     let value = Approval::switched(previous, enabled, approved::now());
-    Key::create(HKEY_CURRENT_USER, &path).and_then(|key| key.set_binary(name, &value)).map_err(failed)
+    Key::create(HKEY_CURRENT_USER, &path).and_then(|key| key.set_binary(name, &value)).map_err(failed)?;
+    Ok(Switched::Changed)
 }
 
 fn has_run_value(places: &Places, name: &str) -> Result<bool, StartupError> {

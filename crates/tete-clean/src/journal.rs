@@ -26,6 +26,8 @@ pub enum JournalError {
     ReadOnly,
     /// There is no such record, or it can no longer be changed.
     NoSuchRecord,
+    /// The line would not count, so nothing it announces may happen.
+    Refused,
     Io(io::Error),
 }
 
@@ -34,6 +36,7 @@ impl fmt::Display for JournalError {
         match self {
             Self::ReadOnly => f.write_str("the journal belongs to another instance"),
             Self::NoSuchRecord => f.write_str("no such record"),
+            Self::Refused => f.write_str("the line does not fit the journal"),
             Self::Io(error) => error.fmt(f),
         }
     }
@@ -168,16 +171,22 @@ impl Inner {
         let Self { state, writer } = self;
         let writer = writer.as_mut().ok_or(JournalError::ReadOnly)?;
         let seq = state.next;
-        // Even if writing fails, part of the line may have reached the disk.
-        state.next += 1;
+        let after = seq.checked_add(1).ok_or(JournalError::Refused)?;
         let line = Line {
             v: VERSION,
             seq,
             at: Local::now().to_rfc3339_opts(SecondsFormat::Millis, false),
             event: event(seq),
         };
+        // A line that is refused later, when the log is read again, could not
+        // bring anything back.
+        if !state.accepts(&line) {
+            return Err(JournalError::Refused);
+        }
+        // Even if writing fails, part of the line may have reached the disk.
+        state.next = after;
         writer.append(&line).map_err(JournalError::Io)?;
-        state.apply(&line);
+        state.apply(&line).ok_or(JournalError::Refused)?;
         Ok(seq)
     }
 }
@@ -234,7 +243,7 @@ fn replay(bytes: &[u8]) -> (State, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Scratch;
+    use crate::testing::{LAST_NUMBER, Scratch};
     use tete_core::{Identity, RecordKind, RecordState};
 
     fn intent(record: u64) -> Event {
@@ -308,6 +317,27 @@ mod tests {
         assert_eq!(journal.unreadable(), 2);
         assert!(journal.pinned("a", true).unwrap() > 41);
         assert!(text(&scratch).starts_with(newer));
+    }
+
+    #[test]
+    fn a_line_that_would_count_for_nothing_is_not_written() {
+        let scratch = Scratch::new("journal-refused");
+        let journal = Journal::open(scratch.path()).unwrap();
+        let switch = journal.pinned("a", true).unwrap();
+        let before = text(&scratch);
+        // Nothing was announced that could have arrived.
+        assert!(journal.write(trashed(switch)).is_err());
+        assert!(journal.write(Event::Restored { item: 7 }).is_err());
+        assert_eq!(text(&scratch), before);
+        assert!(journal.pinned("b", true).is_ok());
+        drop(journal);
+
+        fs::write(scratch.path().join(FILE), LAST_NUMBER).unwrap();
+        let journal = Journal::open(scratch.path()).unwrap();
+        assert_eq!((journal.records().len(), journal.unreadable()), (1, 0));
+        assert!(journal.write_numbered(intent).is_err());
+        assert!(journal.unsettled().is_empty());
+        assert_eq!(text(&scratch), LAST_NUMBER);
     }
 
     #[test]

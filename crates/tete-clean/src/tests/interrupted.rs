@@ -124,6 +124,37 @@ fn interrupted_while_undoing() {
 }
 
 #[test]
+fn interrupted_while_undoing_and_gone_since() {
+    let world = World::new("cut-undo-gone");
+    let file = world.file("a.tmp");
+    let record = world.run(&[world.finding(&[&file])]).record.unwrap();
+    world.cleaner().undo(record).unwrap();
+    cut_after(&world, "undo_intent");
+    fs::remove_file(&file).unwrap();
+    // As long as the drive does not answer, it may still be there.
+    world.host.set().identity.insert(world.root.clone(), None);
+    assert_eq!(settle(&world), one(file.clone(), Fate::Unknown));
+    assert_eq!(world.journal().records()[0].state, RecordState::Open);
+    world.host.set().identity.clear();
+    assert_eq!(settle(&world), one(file, Fate::Gone));
+    assert_eq!(world.journal().records()[0].state, RecordState::Final);
+}
+
+/// The purge was announced and never began.
+#[test]
+fn interrupted_before_the_purge() {
+    let world = World::new("cut-before-purge");
+    let file = world.file("a.tmp");
+    let record = world.run(&[world.finding(&[&file])]).record.unwrap();
+    world.trash.set_mood(Mood::Refuses(TrashError::InUse));
+    world.cleaner().purge(record).unwrap();
+    cut_after(&world, "purge_intent");
+    world.trash.set_mood(Mood::Good);
+    assert_eq!(settle(&world), one(file.clone(), Fate::InTrash));
+    assert_eq!(world.cleaner().undo(record).unwrap().restored, [file]);
+}
+
+#[test]
 fn interrupted_while_purging() {
     let world = World::new("cut-purge");
     let file = world.file("a.tmp");

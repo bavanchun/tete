@@ -59,14 +59,32 @@ pub struct Launch {
     pub at: SystemTime,
 }
 
+/// A path that something in the system points at.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Reference {
+    pub path: PathBuf,
+    pub need: Need,
+}
+
+/// What becomes of the one that points at a path when nothing is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Need {
+    /// An installer looks there when it repairs or updates an app. The app
+    /// runs without it.
+    Repair,
+    /// It stops working, or nobody can say.
+    Use,
+}
+
 /// Reading the state of the system. Never changes anything.
 pub trait Host: Send + Sync {
     fn folders(&self) -> Folders;
     fn drives(&self) -> Vec<Drive>;
     fn processes(&self) -> Option<Vec<Process>>;
     fn installed(&self) -> Option<Vec<InstalledApp>>;
-    /// Every path that installers, services, tasks or shortcuts point at.
-    fn references(&self) -> Option<Vec<PathBuf>>;
+    /// Every path that installers, services, tasks or shortcuts point at, and
+    /// what for.
+    fn references(&self) -> Option<Vec<Reference>>;
     fn launches(&self) -> Option<Vec<Launch>>;
     /// Is an installer working, or is one waiting for a restart?
     fn installer_busy(&self) -> Option<bool>;

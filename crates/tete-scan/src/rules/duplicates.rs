@@ -240,6 +240,7 @@ mod tests {
     use tete_core::{Area, Group};
 
     use super::*;
+    use crate::answers::Answers;
     use crate::testing::{MB, Pc};
 
     const RULE: &str = "user.duplicate";
@@ -261,6 +262,31 @@ mod tests {
         assert_eq!(found.bytes, 18 * MB);
         let documents = pc.path("home/Documents");
         assert!(!found.targets.iter().any(|t| t.path.starts_with(&documents)));
+        // The cleaner looks at the copy that stays before it moves another.
+        let kept = pc.path("home/Documents/Môn học/Bài giảng.mp4");
+        for target in &found.targets {
+            let Some(Companion::Unchanged { path, bytes, .. }) = &target.companion else {
+                panic!("nothing to look at for {}", target.path.display());
+            };
+            assert_eq!((path, *bytes), (&kept, 9 * MB));
+        }
+    }
+
+    #[test]
+    fn a_file_that_changed_since_it_was_listed_is_not_compared() {
+        let pc = Pc::new();
+        pc.data("home/Documents/a.mp4", &bytes(1, 9 * MB), 5);
+        let stop = AtomicBool::new(false);
+        let answers = Answers::default();
+        let scan = Scan::new(&pc.host, pc.now, &stop, &|_| {}, &answers);
+        std::thread::scope(|threads| {
+            answers.ask(&pc.host, threads);
+            let file = &scan.user_files()[0];
+            let sum = || contents(&scan, file, &Budget::new(MOST_TIME, MOST_BYTES));
+            assert!(sum().is_some());
+            pc.data("home/Documents/a.mp4", &bytes(2, 9 * MB), 4);
+            assert!(sum().is_none());
+        });
     }
 
     #[test]

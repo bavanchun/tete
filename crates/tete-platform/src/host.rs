@@ -3,9 +3,9 @@
 //! Every source decides for itself which read errors matter. The rule: an
 //! error that could hide a reason to keep a file makes the whole answer `None`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use tete_core::host::{Folders, InstalledApp, Launch, Process};
+use tete_core::host::{Folders, InstalledApp, Launch, Process, Reference};
 use tete_core::{Drive, Host, Identity};
 
 #[cfg(any(windows, test))]
@@ -48,7 +48,7 @@ impl Host for SystemHost {
         system::installed()
     }
 
-    fn references(&self) -> Option<Vec<PathBuf>> {
+    fn references(&self) -> Option<Vec<Reference>> {
         system::references()
     }
 

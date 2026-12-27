@@ -12,6 +12,7 @@ use tete_core::{
 use tete_platform::host::SystemHost;
 
 use super::world::{FakeTrash, Mood, OWNER, World, process};
+use crate::testing::LAST_NUMBER;
 use crate::{Cleaner, KeptReason, Progress};
 
 #[test]
@@ -69,6 +70,52 @@ fn the_bin_has_to_take_the_whole_run() {
     assert_eq!(report.items(), 1);
 }
 
+/// Something else filled the bin, or it was switched off, during the run.
+#[test]
+fn the_bin_is_asked_again_right_before_the_move() {
+    const LAST_LOOK: u32 = 3;
+    for (room, reason) in
+        [(Some(9), KeptReason::TrashFull), (Some(0), KeptReason::TrashFull), (None, KeptReason::Unknown)]
+    {
+        let world = World::new("room-again");
+        let finding = world.finding(&[&world.file("a.tmp")]);
+        let trash = world.trash.clone();
+        let hook = Box::new(move || *trash.room.lock().unwrap() = room);
+        world.host.set().at_question.insert(LAST_LOOK, hook);
+        world.refuses(&finding, reason);
+    }
+}
+
+/// What has moved already lies in the bin and takes its room there.
+#[test]
+fn each_target_needs_room_only_once() {
+    let world = World::new("room-shrinks");
+    let finding = world.finding(&[&world.file("a.tmp"), &world.file("b.tmp")]);
+    *world.trash.room.lock().unwrap() = Some(20);
+    let trash = world.trash.clone();
+    // The first question about the second target.
+    let hook = Box::new(move || *trash.room.lock().unwrap() = Some(10));
+    world.host.set().at_question.insert(5, hook);
+    world.accepts(&finding);
+}
+
+#[test]
+fn a_stop_while_a_target_is_checked_comes_in_time() {
+    let world = World::new("stop-early");
+    let file = world.file("a.tmp");
+    let stop = Arc::new(AtomicBool::new(false));
+    let told = stop.clone();
+    let hook = Box::new(move || told.store(true, Ordering::Relaxed));
+    world.host.set().at_question.insert(2, hook);
+    let report = world.cleaner().recycle(&[world.finding(&[&file])], &stop, &mut |_| {});
+    assert_eq!(report.outcomes[0].kept[0].reason, KeptReason::Stopped);
+    assert!(file.exists());
+    // Nothing was announced that would have to be looked into later.
+    assert!(world.journal().unsettled().is_empty());
+    let log = fs::read_to_string(world.scratch.path().join(r"journal\journal.jsonl")).unwrap();
+    assert_eq!(log, "");
+}
+
 #[test]
 fn a_bin_that_does_not_answer_is_asked_once() {
     let world = World::new("silent-bin");
@@ -94,6 +141,18 @@ fn stop_is_honoured_between_targets() {
     assert_eq!(report.outcomes[0].kept[0].reason, KeptReason::Stopped);
     assert_eq!(report.outcomes[1].kept[0].reason, KeptReason::Stopped);
     assert!(files[1].exists() && files[2].exists());
+}
+
+#[test]
+fn a_run_that_is_stopped_before_it_begins_looks_at_nothing() {
+    let world = World::new("stop-first");
+    let finding = world.finding(&[&world.file("a.tmp")]);
+    let asked = Arc::new(AtomicBool::new(false));
+    let told = asked.clone();
+    world.host.set().at_question.insert(1, Box::new(move || told.store(true, Ordering::Relaxed)));
+    let report = world.cleaner().recycle(&[finding], &AtomicBool::new(true), &mut |_| {});
+    assert_eq!(report.outcomes[0].kept[0].reason, KeptReason::Stopped);
+    assert!(!asked.load(Ordering::Relaxed));
 }
 
 #[test]
@@ -128,7 +187,7 @@ fn a_refusal_is_reported_and_the_run_goes_on() {
 /// Whatever the bin claims, the disk decides, and doubt ends the run.
 #[test]
 fn a_bin_that_does_not_tell_the_truth_ends_the_run() {
-    for mood in [Mood::Pretends, Mood::Panics, Mood::Forgets] {
+    for mood in [Mood::Pretends, Mood::Panics, Mood::Forgets, Mood::Links] {
         let world = World::new("lies");
         let (a, b) = (world.file("a.tmp"), world.file("b.tmp"));
         let finding = world.finding(&[&a, &b]);
@@ -155,6 +214,21 @@ fn without_a_journal_nothing_moves() {
     let other = OpenOptions::new().read(true).write(true).open(path).unwrap();
     other.lock().unwrap();
     let report = cleaner.recycle(&[finding], &AtomicBool::new(false), &mut |_| {});
+    let reasons: Vec<_> = report.outcomes[0].kept.iter().map(|k| k.reason).collect();
+    assert_eq!(reasons, [KeptReason::JournalFailed; 2]);
+    assert!(a.exists() && b.exists());
+}
+
+/// What the journal does not take in could not be found again later.
+#[test]
+fn an_announcement_that_counts_for_nothing_stops_the_run() {
+    let world = World::new("refused-line");
+    let (a, b) = (world.file("a.tmp"), world.file("b.tmp"));
+    let finding = world.finding(&[&a, &b]);
+    let folder = world.scratch.path().join("journal");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("journal.jsonl"), LAST_NUMBER).unwrap();
+    let report = world.run(&[finding]);
     let reasons: Vec<_> = report.outcomes[0].kept.iter().map(|k| k.reason).collect();
     assert_eq!(reasons, [KeptReason::JournalFailed; 2]);
     assert!(a.exists() && b.exists());

@@ -77,4 +77,21 @@ mod tests {
         let found = pc.scan(Area::Thumbnails).rule("win.explorer.thumbnail");
         assert_eq!(found.group, Group::Hold);
     }
+
+    #[test]
+    fn pictures_that_are_or_may_be_open_are_not_offered_as_a_cache() {
+        const PICTURES: &str = "Local/Microsoft/Windows/Explorer/thumbcache_256.db";
+        type Doubt = fn(&mut Pc);
+        let doubts: [Doubt; 3] =
+            [|pc| pc.hold(PICTURES), |pc| pc.host.knows_open_files = false, |pc| pc.host.processes = None];
+        for doubt in doubts {
+            let mut pc = Pc::new();
+            pc.file(PICTURES, 4 * MB, 0);
+            let cache = pc.scan(Area::Thumbnails).rule("win.explorer.thumbnail");
+            assert_eq!((cache.group, cache.guard.owners), (Group::Cache, vec!["explorer.exe"]));
+            doubt(&mut pc);
+            let found = pc.scan(Area::Thumbnails).rule("win.explorer.thumbnail");
+            assert_eq!(found.group, Group::Review);
+        }
+    }
 }

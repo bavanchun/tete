@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Component, Path};
 use std::time::{Duration, SystemTime};
 
-use tete_core::host::Process;
+use tete_core::host::{Need, Process};
 use tete_core::{Action, Companion, ExpectedItem, Finding, Guard, Host, Target, Trash};
 
 use crate::place::{Place, fold};
@@ -29,7 +29,7 @@ pub struct Gates<'a> {
     protected: Option<Protected>,
     processes: Recent<Option<Vec<Process>>>,
     installer: Recent<Option<bool>>,
-    references: Recent<Option<Vec<Place>>>,
+    references: Recent<Option<Vec<(Place, Need)>>>,
 }
 
 /// Passed every gate once. Good enough to be announced in the journal, but
@@ -110,7 +110,7 @@ impl<'a> Gates<'a> {
     pub fn clear<'t>(&self, checked: &Checked<'t>, needed: u64) -> Verdict<Cleared<'t>> {
         let target = checked.target;
         let held = hold_folders_above(target)?;
-        self.is_not_protected(target)?;
+        self.is_still_not_protected(target)?;
         // Never reuse cached system answers for the final look.
         self.processes.clear();
         self.installer.clear();
@@ -159,6 +159,13 @@ impl<'a> Gates<'a> {
         ensure(!forbidden, KeptReason::Protected)
     }
 
+    /// Asks for the list again. A run may take minutes, and meanwhile a cloud
+    /// service may have been set up or a folder of the user moved.
+    fn is_still_not_protected(&self, target: &Target) -> Verdict {
+        let now = Protected::new(&self.host.folders()).ok_or(KeptReason::Unknown)?;
+        ensure(!now.forbids(&target.path), KeptReason::Protected)
+    }
+
     /// The name alone is not enough: a network share or a stick may be mounted
     /// into a folder of a fixed drive.
     fn is_on_a_fixed_drive(&self, path: &Path) -> Verdict {
@@ -203,16 +210,18 @@ impl<'a> Gates<'a> {
     /// A reference to something inside counts, and so does one to a folder
     /// that holds the target.
     fn nothing_points_at(&self, guard: &Guard, target: &Target) -> Verdict {
-        if !guard.unreferenced {
+        if !guard.unreferenced && !guard.only_for_repairs {
             return Ok(());
         }
         let references = self.references.get(|| {
-            let paths = self.host.references()?;
-            Some(paths.iter().map(|path| Place::of(path)).collect())
+            let found = self.host.references()?;
+            Some(found.iter().map(|to| (Place::of(&to.path), to.need)).collect())
         });
         let references = (*references).as_ref().ok_or(KeptReason::Unknown)?;
         let place = Place::of(&target.path);
-        let referenced = references.iter().any(|to| to.names().len() > 1 && to.overlaps(&place));
+        let counts = |need: Need| guard.unreferenced || need != Need::Repair;
+        let referenced =
+            references.iter().any(|(to, need)| counts(*need) && to.names().len() > 1 && to.overlaps(&place));
         ensure(!referenced, KeptReason::Referenced)
     }
 
@@ -336,7 +345,7 @@ fn has_not_grown(target: &Target, tree: &Tree) -> Verdict {
     let same = tree.bytes <= target.bytes
         && tree.files.len() as u64 <= target.files
         && tree.newest_file.is_none_or(|newest| newest <= target.newest)
-        && tree.contents.iter().all(|file| target.entries.binary_search(&file.entry).is_ok());
+        && tree.contents.iter().all(|file| target.entries.binary_search(file).is_ok());
     ensure(same, KeptReason::Changed)
 }
 
@@ -377,4 +386,36 @@ fn hold_folders_above(target: &Target) -> Verdict<Vec<File>> {
 #[cfg(not(windows))]
 fn hold_folders_above(_target: &Target) -> Verdict<Vec<File>> {
     Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use tete_core::Identity;
+
+    use super::*;
+
+    /// The check of the spelling comes first and refuses the same paths. This
+    /// one has to hold on its own as well.
+    #[test]
+    fn the_way_back_out_of_the_root_is_not_inside() {
+        let root = std::env::temp_dir().join("root");
+        let inside = |rest: &str| {
+            let target = Target {
+                path: rest.split('/').fold(root.clone(), |path: PathBuf, part| path.join(part)),
+                root: root.clone(),
+                identity: Identity { volume: 0, file: 0 },
+                bytes: 0,
+                files: 0,
+                newest: SystemTime::UNIX_EPOCH,
+                entries: Vec::new(),
+                companion: None,
+            };
+            is_inside_root(&target)
+        };
+        assert_eq!(inside("a/b"), Ok(()));
+        assert_eq!(inside("../b"), Err(KeptReason::OutsideRoot));
+        assert_eq!(inside("a/../../b"), Err(KeptReason::OutsideRoot));
+    }
 }

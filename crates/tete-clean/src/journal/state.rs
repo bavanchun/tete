@@ -47,6 +47,11 @@ impl Stage {
         matches!(self, Self::Leaving | Self::Returning(_) | Self::Purging(_))
     }
 
+    /// Could it turn out that it is gone?
+    fn can_vanish(&self) -> bool {
+        !matches!(self, Self::Kept | Self::Purged(_) | Self::Emptied(_) | Self::Lost)
+    }
+
     /// Could it still be put back?
     fn is_open(&self) -> bool {
         matches!(self, Self::InTrash(_) | Self::Returning(_) | Self::Purging(_))
@@ -83,18 +88,47 @@ pub struct State {
 }
 
 impl State {
-    /// `None` if the line makes no sense here. Then it changes nothing.
+    /// Does the line make sense here?
     ///
     /// What is finished stays finished: no line can put a restored or deleted
     /// item into the bin again. Between the steps of an item that is still
     /// open, any order will do, because a line in between may be damaged.
+    pub fn accepts(&self, line: &Line) -> bool {
+        let is = |item: &u64, stage: fn(&Stage) -> bool| {
+            self.items.get(item).is_some_and(|item| stage(&item.stage))
+        };
+        let fits = match &line.event {
+            Event::Intent { record, identity, .. } => {
+                identity.identity().is_some()
+                    && self.is_new(line.seq)
+                    && self.can_join(*record, line.seq, &Entry::Recycled)
+            }
+            // Only the first answer about an item that was announced counts.
+            Event::Trashed { item, .. } | Event::Kept { item, .. } => {
+                is(item, |stage| *stage == Stage::Leaving)
+            }
+            Event::Gone { item } => is(item, Stage::can_vanish),
+            Event::UndoIntent { item }
+            | Event::Restored { item }
+            | Event::Purged { item }
+            | Event::StillTrashed { item } => is(item, Stage::is_open),
+            Event::PurgeIntent { record, item } => {
+                is(item, Stage::is_open) && self.can_join(*record, line.seq, &Entry::Purged)
+            }
+            Event::Startup { .. } | Event::Pinned { .. } => self.is_new(line.seq),
+            Event::Undone { record } | Event::Final { record } => self.is_open_switch(*record),
+        };
+        fits && line.time().is_some()
+    }
+
+    /// `None` if the line is not accepted. Then it changes nothing.
     pub fn apply(&mut self, line: &Line) -> Option<()> {
+        self.accepts(line).then_some(())?;
         let at = line.time()?;
         match &line.event {
             Event::Intent { record, finding, path, identity, bytes, is_dir, .. } => {
                 let identity = identity.identity()?;
-                self.is_new(line.seq).then_some(())?;
-                self.join(*record, line.seq, at, Entry::Recycled)?;
+                self.join(*record, at, Entry::Recycled);
                 self.items.insert(
                     line.seq,
                     Item {
@@ -111,25 +145,18 @@ impl State {
                 );
             }
             Event::Trashed { item, trash_ref } => {
-                self.leave(*item, Stage::InTrash(TrashRef(trash_ref.clone())))?;
+                self.items.get_mut(item)?.stage = Stage::InTrash(TrashRef(trash_ref.clone()));
             }
-            Event::Kept { item, .. } => self.leave(*item, Stage::Kept)?,
+            Event::Kept { item, .. } => self.items.get_mut(item)?.stage = Stage::Kept,
             Event::Gone { item } => {
                 let item = self.items.get_mut(item)?;
-                item.stage = match &item.stage {
-                    Stage::Leaving => Stage::Lost,
-                    Stage::InTrash(place)
-                    | Stage::Returning(place)
-                    | Stage::Purging(place)
-                    | Stage::Restored(place) => Stage::Emptied(place.clone()),
-                    Stage::Kept | Stage::Purged(_) | Stage::Emptied(_) | Stage::Lost => return None,
-                };
+                let place = item.stage.trash_ref().cloned();
+                item.stage = place.map_or(Stage::Lost, Stage::Emptied);
             }
             Event::UndoIntent { item } => self.advance(*item, Stage::Returning)?,
             Event::Restored { item } => self.advance(*item, Stage::Restored)?,
             Event::PurgeIntent { record, item } => {
-                self.items.get(item)?.stage.is_open().then_some(())?;
-                self.join(*record, line.seq, at, Entry::Purged)?;
+                self.join(*record, at, Entry::Purged);
                 self.advance(*item, Stage::Purging)?;
                 self.items.get_mut(item)?.purge = Some(*record);
             }
@@ -140,11 +167,11 @@ impl State {
             }
             Event::Startup { id, name, enabled } => {
                 let kind = RecordKind::Startup { id: id.clone(), name: name.clone(), enabled: *enabled };
-                self.switch(line.seq, at, kind)?;
+                self.switch(line.seq, at, kind);
             }
             Event::Pinned { name, pinned } => {
                 let kind = RecordKind::Pinned { name: name.clone(), pinned: *pinned };
-                self.switch(line.seq, at, kind)?;
+                self.switch(line.seq, at, kind);
             }
             Event::Undone { record } => self.close(*record, RecordState::Undone)?,
             Event::Final { record } => self.close(*record, RecordState::Final)?,
@@ -157,42 +184,34 @@ impl State {
         !self.items.contains_key(&seq) && !self.records.contains_key(&seq)
     }
 
-    /// Makes line `seq` a part of this record, and opens the record if needed.
-    /// That is not always its first line, which may be damaged.
-    fn join(&mut self, record: u64, seq: u64, at: DateTime<Local>, entry: Entry) -> Option<()> {
-        if record > seq {
-            return None;
-        }
-        let kind = discriminant(&entry);
-        let (_, known) = self.records.entry(record).or_insert((at, entry));
-        (discriminant(known) == kind).then_some(())
+    /// Could line `seq` be a part of this record?
+    fn can_join(&self, record: u64, seq: u64, entry: &Entry) -> bool {
+        let known = self.records.get(&record);
+        record <= seq && known.is_none_or(|(_, known)| discriminant(known) == discriminant(entry))
     }
 
-    /// The first answer about an item that was announced.
-    fn leave(&mut self, item: u64, to: Stage) -> Option<()> {
-        let item = self.items.get_mut(&item).filter(|item| item.stage == Stage::Leaving)?;
-        item.stage = to;
-        Some(())
+    /// Opens the record if needed. That is not always done by its first line,
+    /// which may be damaged.
+    fn join(&mut self, record: u64, at: DateTime<Local>, entry: Entry) {
+        self.records.entry(record).or_insert((at, entry));
     }
 
     /// The next step of an item that is in the bin.
     fn advance(&mut self, item: u64, to: impl Fn(TrashRef) -> Stage) -> Option<()> {
-        let item = self.items.get_mut(&item).filter(|item| item.stage.is_open())?;
+        let item = self.items.get_mut(&item)?;
         item.stage = to(item.stage.trash_ref()?.clone());
         Some(())
     }
 
-    fn switch(&mut self, seq: u64, at: DateTime<Local>, kind: RecordKind) -> Option<()> {
-        self.is_new(seq).then_some(())?;
+    fn switch(&mut self, seq: u64, at: DateTime<Local>, kind: RecordKind) {
         let state = RecordState::Open;
         self.records.insert(seq, (at, Entry::Switch { kind, state }));
-        Some(())
     }
 
     fn close(&mut self, record: u64, to: RecordState) -> Option<()> {
         match &mut self.records.get_mut(&record)?.1 {
-            Entry::Switch { state, .. } if *state == RecordState::Open => *state = to,
-            _ => return None,
+            Entry::Switch { state, .. } => *state = to,
+            Entry::Recycled | Entry::Purged => return None,
         }
         Some(())
     }

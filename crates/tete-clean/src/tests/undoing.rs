@@ -2,6 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use tete_core::{ExpectedItem, Host, Identity, RecordKind, RecordState, Trash, TrashError, TrashRef};
@@ -10,7 +11,7 @@ use tete_platform::host::SystemHost;
 use super::world::{FakeTrash, Mood, World, junction};
 use crate::gate::is_missing;
 use crate::journal::Event;
-use crate::{Cleaner, KeptReason, UndoError};
+use crate::{Cleaner, Journal, KeptReason, UndoError};
 
 #[test]
 fn undo_brings_everything_back_once() {
@@ -78,6 +79,58 @@ fn undo_reports_what_the_bin_has_lost() {
     assert_eq!(undone.restored, [b]);
     assert_eq!(undone.kept[0].reason, KeptReason::NotInTrash);
     assert_eq!(world.journal().records()[0].state, RecordState::Final);
+}
+
+#[test]
+fn purge_reports_what_the_bin_has_lost() {
+    let world = World::new("purge-emptied");
+    let (a, b) = (world.file("a.tmp"), world.file("b.tmp"));
+    let record = world.run(&[world.finding(&[&a, &b])]).record.unwrap();
+    fs::remove_file(world.scratch.path().join(r"bin\0")).unwrap();
+    let purged = world.cleaner().purge(record).unwrap();
+    assert_eq!((purged.items, purged.bytes, purged.kept.len()), (1, 10, 1));
+    assert_eq!((&purged.kept[0].path, purged.kept[0].reason), (&a, KeptReason::NotInTrash));
+}
+
+#[test]
+fn a_bin_that_does_not_say_what_it_holds_is_left_alone() {
+    let world = World::new("silent-undo");
+    let file = world.file("a.tmp");
+    let record = world.run(&[world.finding(&[&file])]).record.unwrap();
+    world.trash.silent.store(true, Ordering::Relaxed);
+    assert_eq!(world.cleaner().undo(record).unwrap().kept[0].reason, KeptReason::Unknown);
+    assert_eq!(world.cleaner().purge(record).unwrap().kept[0].reason, KeptReason::Unknown);
+    assert!(!file.exists() && world.journal().unsettled().is_empty());
+    world.trash.silent.store(false, Ordering::Relaxed);
+    assert_eq!(world.cleaner().undo(record).unwrap().restored, [file]);
+}
+
+/// Success is what the disk shows, not what the bin claims.
+#[test]
+fn an_undo_or_purge_that_only_claims_success_has_not_happened() {
+    let world = World::new("claims");
+    let file = world.file("a.tmp");
+    let record = world.run(&[world.finding(&[&file])]).record.unwrap();
+    world.trash.set_mood(Mood::Pretends);
+    let undone = world.cleaner().undo(record).unwrap();
+    assert_eq!((undone.restored.len(), undone.kept[0].reason), (0, KeptReason::Unconfirmed));
+    let purged = world.cleaner().purge(record).unwrap();
+    assert_eq!((purged.items, purged.kept[0].reason), (0, KeptReason::Unconfirmed));
+    assert_eq!(world.journal().records()[0].state, RecordState::Open);
+    world.trash.set_mood(Mood::Good);
+    assert_eq!(world.cleaner().undo(record).unwrap().restored, [file]);
+}
+
+/// The bin reports a failure, and the item is gone all the same.
+#[test]
+fn a_purge_that_fails_with_nothing_left_is_looked_into_later() {
+    let world = World::new("purge-panics");
+    let file = world.file("a.tmp");
+    let record = world.run(&[world.finding(&[&file])]).record.unwrap();
+    world.trash.set_mood(Mood::Panics);
+    let purged = world.cleaner().purge(record).unwrap();
+    assert_eq!((purged.items, purged.kept[0].reason), (0, KeptReason::Unconfirmed));
+    assert_eq!(world.journal().unsettled().len(), 1);
 }
 
 #[test]
@@ -158,16 +211,10 @@ fn undo_refuses_a_dangling_junction_on_the_way_back() {
     assert_eq!(undone.kept.first().map(|k| k.reason), Some(KeptReason::Detour));
 }
 
-/// Making the folders again would need the drive to be there.
-#[test]
-fn undo_waits_for_a_drive_that_is_missing() {
-    let world = World::new("undo-no-drive");
-    let missing = |drive: &PathBuf| is_missing(drive) == Some(true);
-    let drives = ('D'..='Z').rev().map(|letter| PathBuf::from(format!(r"{letter}:\")));
-    let Some(drive) = drives.into_iter().find(missing) else { return };
+/// An item in the bin, and a journal that says it came from this path.
+fn came_from(world: &World, path: &Path) -> (Arc<Journal>, u64, PathBuf) {
     let item = world.scratch.path().join(r"bin\0");
     fs::write(&item, "0123456789").unwrap();
-    let path = drive.join(r"folder\a.tmp");
     let journal = world.journal();
     let record = journal
         .write_numbered(|record| Event::Intent {
@@ -182,6 +229,35 @@ fn undo_waits_for_a_drive_that_is_missing() {
         })
         .unwrap();
     journal.write(Event::Trashed { item: record, trash_ref: "0".into() }).unwrap();
+    (journal, record, item)
+}
+
+/// Anyone may have edited the journal.
+#[test]
+fn undo_goes_to_no_odd_path() {
+    for odd in [r"x\..\a.tmp", "a.tmp.", "a.tmp:stream", "NUL"] {
+        let world = World::new("undo-odd");
+        let path = format!(r"{}\{odd}", world.root.display());
+        let (journal, record, item) = came_from(&world, Path::new(&path));
+        let undone = world.cleaner_with(journal).undo(record).unwrap();
+        assert_eq!(undone.kept.first().map(|k| k.reason), Some(KeptReason::OddPath), "{odd}");
+        assert!(undone.restored.is_empty() && item.exists(), "{odd}");
+    }
+    let world = World::new("undo-plain");
+    let path = world.root.join("a.tmp");
+    let (journal, record, item) = came_from(&world, &path);
+    assert_eq!(world.cleaner_with(journal).undo(record).unwrap().restored, [path]);
+    assert!(!item.exists());
+}
+
+/// Making the folders again would need the drive to be there.
+#[test]
+fn undo_waits_for_a_drive_that_is_missing() {
+    let world = World::new("undo-no-drive");
+    let missing = |drive: &PathBuf| is_missing(drive) == Some(true);
+    let drives = ('D'..='Z').rev().map(|letter| PathBuf::from(format!(r"{letter}:\")));
+    let Some(drive) = drives.into_iter().find(missing) else { return };
+    let (journal, record, item) = came_from(&world, &drive.join(r"folder\a.tmp"));
 
     let undone = world.cleaner_with(journal.clone()).undo(record).unwrap();
     assert_eq!(undone.kept.first().map(|k| k.reason), Some(KeptReason::Unknown));

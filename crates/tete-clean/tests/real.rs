@@ -16,7 +16,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime};
 
 use tete_clean::{Cleaner, Journal, KeptReason};
-use tete_core::{Action, Area, FileEntry, Finding, Group, Guard, Host, Phrase, RecordState, Target};
+use tete_core::{
+    Action, Area, ExpectedFile, FileEntry, Finding, Group, Guard, Host, Phrase, RecordState, Target,
+};
 use tete_platform::host::SystemHost;
 use tete_platform::trash::SystemTrash;
 
@@ -43,12 +45,13 @@ fn make_old(path: &Path) {
 fn finding(root: &Path, path: &Path) -> Finding {
     let file = path.join("bản vẽ.tmp");
     let meta = fs::symlink_metadata(&file).unwrap();
-    let entries = vec![FileEntry {
+    let entry = FileEntry {
         path: PathBuf::from("bản vẽ.tmp"),
         bytes: meta.len(),
         created: meta.created().ok(),
         modified: meta.modified().unwrap(),
-    }];
+    };
+    let entries = vec![ExpectedFile { entry, identity: SystemHost.identity(&file).unwrap() }];
     let target = Target {
         path: path.to_path_buf(),
         root: root.to_path_buf(),
@@ -79,6 +82,7 @@ fn finding(root: &Path, path: &Path) -> Finding {
             // A real installer may be at work while the tests run.
             no_installer: false,
             unreferenced: true,
+            only_for_repairs: true,
         },
         action: Action::Recycle,
         reveal: None,

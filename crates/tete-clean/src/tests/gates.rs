@@ -8,12 +8,13 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use tete_core::host::{Folders, InstalledApp, Launch, Process};
+use tete_core::host::{Folders, InstalledApp, Launch, Need, Process, Reference};
 use tete_core::{Action, Companion, Drive, Finding, Group, Host, Identity};
 use tete_platform::host::SystemHost;
 
-use super::world::{Denied, FakeHost, OWNER, World, age, junction, process, set_times};
+use super::world::{Denied, FakeHost, OWNER, World, age, junction, needs, process, set_times};
 use crate::plain::literal;
+use crate::tree::Tree;
 use crate::{Cleaner, KeptReason};
 
 /// A world with one folder that may go, and the finding for it.
@@ -98,6 +99,19 @@ fn odd_paths_stay() {
     }
 }
 
+/// The root decides what lies inside it, so it has to be as clear.
+#[test]
+fn an_odd_root_stops_as_well() {
+    let (world, _, mut finding) = good("odd-root");
+    let plain = world.root.display().to_string();
+    for root in [format!(r"{plain}\."), format!(r"{plain}\"), format!("{plain}/"), format!(r"\\?\{plain}")] {
+        finding.targets[0].root = PathBuf::from(root);
+        world.refuses(&finding, KeptReason::OddPath);
+    }
+    finding.targets[0].root = PathBuf::from(plain);
+    world.accepts(&finding);
+}
+
 #[test]
 fn long_paths_stay() {
     let world = World::new("long");
@@ -142,6 +156,26 @@ fn without_the_list_nothing_goes() {
     let (world, _, finding) = good("no-list");
     world.host.set().folders.documents = None;
     world.refuses(&finding, KeptReason::Unknown);
+}
+
+/// A cloud service was set up, or a folder of the user moved, while the run
+/// was at work.
+#[test]
+fn the_list_is_asked_for_again_right_before_the_move() {
+    const AFTER_THE_FIRST_LOOK: u32 = 2;
+    type Change = fn(&mut Folders, PathBuf);
+    let changes: [(Change, KeptReason); 3] = [
+        (|folders, place| folders.synced.push(place), KeptReason::Protected),
+        (|folders, place| folders.documents = Some(place.join("inside")), KeptReason::Protected),
+        (|folders, _| folders.documents = None, KeptReason::Unknown),
+    ];
+    for (change, reason) in changes {
+        let (world, folder, finding) = good("list-again");
+        let (host, place) = (world.host.clone(), folder.clone());
+        let hook = Box::new(move || change(&mut host.set().folders, place));
+        world.host.set().at_question.insert(AFTER_THE_FIRST_LOOK, hook);
+        world.refuses(&finding, reason);
+    }
 }
 
 #[test]
@@ -271,6 +305,45 @@ fn a_path_that_is_spelled_differently_on_disk_stays() {
     world.refuses(&world.finding(&[&path]), KeptReason::Detour);
 }
 
+/// Capitals make no difference on this disk, and hide nothing.
+#[test]
+fn a_name_in_other_capitals_is_the_same_name() {
+    let (world, _, _) = good("capitals");
+    let shouted = world.root.join("JUNK");
+    let finding = world.finding(&[&shouted]);
+    assert!(finding.targets[0].files > 0);
+    world.accepts(&finding);
+    assert!(!shouted.exists());
+}
+
+/// The second name that Windows gives to long names. Not every drive has them.
+#[test]
+fn a_short_name_made_by_windows_stays() {
+    let world = World::new("short-name");
+    let file = world.file(r"a very long folder name\b.tmp");
+    let folder = file.parent().unwrap();
+    let ask = format!("for %I in (\"{}\") do @echo %~snxI", folder.display());
+    let mut shell = std::process::Command::new("cmd");
+    let answer = std::os::windows::process::CommandExt::raw_arg(shell.arg("/d").arg("/c"), ask).output();
+    let short = String::from_utf8(answer.unwrap().stdout).unwrap().trim().to_owned();
+    if !short.contains('~') {
+        return;
+    }
+    let other_way = world.root.join(short);
+    assert_eq!(SystemHost.identity(&other_way), SystemHost.identity(folder));
+    world.refuses(&world.finding(&[&other_way]), KeptReason::Detour);
+    world.refuses(&world.finding(&[&other_way.join("b.tmp")]), KeptReason::Detour);
+    // A file that has to stay is not taken by such a name either.
+    let mut finding = world.finding(&[&world.file("copy.tmp")]);
+    let not_older_than = SystemTime::UNIX_EPOCH;
+    let main = |path| Some(Companion::NewerMain { path, not_older_than });
+    finding.targets[0].companion = main(other_way.join("b.tmp"));
+    world.refuses(&finding, KeptReason::Detour);
+    finding.targets[0].companion = main(file.clone());
+    world.accepts(&finding);
+    world.accepts(&world.finding(&[folder]));
+}
+
 #[test]
 fn an_open_owner_stops() {
     let (world, _, finding) = good("owner");
@@ -299,11 +372,48 @@ fn a_reference_stops() {
         PathBuf::from(folder.display().to_string().to_uppercase()),
         world.root.clone(),
     ] {
-        world.host.set().references = Some(vec![path]);
+        world.host.set().references = Some(vec![needs(&path)]);
         world.refuses(&finding, KeptReason::Referenced);
     }
     world.host.set().references = None;
     world.refuses(&finding, KeptReason::Unknown);
+}
+
+/// Name, size and times are the same, so only its identity gives it away.
+#[test]
+fn a_file_inside_that_was_swapped_since_the_scan_stops() {
+    let (world, folder, finding) = good("swapped");
+    let file = folder.join("b.tmp");
+    let scanned = fs::symlink_metadata(&file).unwrap();
+    let other = world.scratch.path().join("other");
+    fs::write(&other, "9876543210").unwrap();
+    fs::rename(&other, &file).unwrap();
+    set_times(&file, scanned.created().unwrap(), scanned.modified().unwrap());
+    age(&folder, 30);
+    let now = fs::symlink_metadata(&file).unwrap();
+    assert_eq!((now.created().unwrap(), now.modified().unwrap(), now.len()), {
+        (scanned.created().unwrap(), scanned.modified().unwrap(), scanned.len())
+    });
+    world.refuses(&finding, KeptReason::Changed);
+}
+
+/// Such a target is offered although an installer still points at it.
+#[test]
+fn a_repair_source_goes_until_something_else_needs_it() {
+    let (world, folder, mut finding) = good("repairs");
+    finding.guard.unreferenced = false;
+    let repair = Reference { path: folder.clone(), need: Need::Repair };
+    let inside = folder.join(r"sub\tool.exe");
+    world.host.set().references = Some(vec![repair.clone(), needs(&inside)]);
+    world.refuses(&finding, KeptReason::Referenced);
+    world.host.set().references = None;
+    world.refuses(&finding, KeptReason::Unknown);
+
+    world.host.set().references = Some(vec![repair]);
+    finding.guard.unreferenced = true;
+    world.refuses(&finding, KeptReason::Referenced);
+    finding.guard.unreferenced = false;
+    world.accepts(&finding);
 }
 
 #[test]
@@ -350,6 +460,80 @@ fn young_files_stay_by_both_dates() {
     world.refuses(&world.finding(&[&folder]), KeptReason::TooNew);
     age(&inside, 8);
     world.accepts(&world.finding(&[&folder]));
+}
+
+/// Unpacking old files leaves nothing new but the folders.
+#[test]
+fn a_young_folder_with_old_files_stays() {
+    let (world, folder, _) = good("young-folder");
+    let inside = folder.join("sub");
+    let now = SystemTime::now();
+    let old = now - Duration::from_secs(90 * 86_400);
+    let hour = Duration::from_secs(3_600);
+    for (created, written) in [(old, now - hour), (now - hour, old), (old, now + 24 * hour)] {
+        for young in [&folder, &inside] {
+            world.settle_down();
+            set_times(young, created, written);
+            world.refuses(&world.finding(&[&folder]), KeptReason::TooNew);
+        }
+    }
+    world.settle_down();
+    world.accepts(&world.finding(&[&folder]));
+}
+
+/// What the scanner said about size, number and age has to hold as well.
+#[test]
+fn more_or_younger_than_the_scan_said_stays() {
+    let (world, _, finding) = good("more");
+    let changes: [fn(&mut tete_core::Target); 3] = [
+        |target| target.bytes -= 1,
+        |target| target.files -= 1,
+        |target| target.newest -= Duration::from_secs(1),
+    ];
+    for change in changes {
+        let mut finding = finding.clone();
+        change(&mut finding.targets[0]);
+        world.refuses(&finding, KeptReason::Changed);
+    }
+    world.accepts(&finding);
+}
+
+#[test]
+fn a_folder_of_which_the_system_does_not_say_which_it_is_stays() {
+    let (world, folder, finding) = good("nameless");
+    world.host.set().identity.insert(folder, None);
+    world.refuses(&finding, KeptReason::Unknown);
+    world.host.set().identity.clear();
+    world.accepts(&finding);
+}
+
+#[test]
+fn a_kept_copy_behind_a_detour_holds_the_target() {
+    let world = World::new("companion-detour");
+    let (copy, kept) = (world.file("copy.tmp"), world.file(r"k\kept.tmp"));
+    let folder = world.root.join("k");
+    let mut finding = world.finding(&[&copy]);
+    let not_older_than = SystemTime::UNIX_EPOCH;
+    finding.targets[0].companion = Some(Companion::NewerMain { path: kept, not_older_than });
+    for (answer, reason) in [(Some(true), KeptReason::Detour), (None, KeptReason::Unknown)] {
+        world.host.set().detour.insert(folder.clone(), answer);
+        world.refuses(&finding, reason);
+    }
+    world.host.set().detour.clear();
+    world.accepts(&finding);
+}
+
+/// Too much to look at in time counts as not looked at.
+#[test]
+fn a_tree_that_is_too_large_is_not_read_in_part() {
+    let (world, folder, _) = good("too-large");
+    let protected = crate::Protected::new(&world.host.folders()).unwrap();
+    let read = |most, longest| Tree::read_within(&*world.host, &protected, &folder, most, longest);
+    let long = Duration::from_secs(60);
+    // Two files and the folder around one of them.
+    assert_eq!(read(3, long).unwrap().files.len(), 2);
+    assert_eq!(read(2, long).unwrap_err(), KeptReason::Incomplete);
+    assert_eq!(read(3, Duration::ZERO).unwrap_err(), KeptReason::Incomplete);
 }
 
 #[test]
@@ -530,7 +714,7 @@ impl Host for OnFirstInUse {
     fn installed(&self) -> Option<Vec<InstalledApp>> {
         self.inner.installed()
     }
-    fn references(&self) -> Option<Vec<PathBuf>> {
+    fn references(&self) -> Option<Vec<Reference>> {
         self.inner.references()
     }
     fn launches(&self) -> Option<Vec<Launch>> {
@@ -588,7 +772,7 @@ fn owner_and_installer_at_the_last_moment_stop_with_default_memory() {
 #[test]
 fn reference_at_the_last_moment_stops_with_default_memory() {
     check_last_moment_with_default_memory("mem-reference", KeptReason::Referenced, |host, file| {
-        host.set().references = Some(vec![file.to_path_buf()]);
+        host.set().references = Some(vec![needs(file)]);
     });
 }
 
@@ -642,6 +826,28 @@ fn a_broken_or_linked_companion_holds_the_target() {
     let kept_mod = fs::symlink_metadata(&kept).unwrap().modified().unwrap();
     finding.targets[0].companion =
         Some(Companion::Unchanged { path: kept, identity: kept_id, bytes: 10, modified: kept_mod });
+    world.accepts(&finding);
+}
+
+#[test]
+fn a_kept_copy_has_to_be_the_very_same_file() {
+    let world = World::new("companion-same");
+    let (copy, kept) = (world.file("copy.tmp"), world.file("kept.tmp"));
+    let identity = SystemHost.identity(&kept).unwrap();
+    let modified = fs::symlink_metadata(&kept).unwrap().modified().unwrap();
+    let mut finding = world.finding(&[&copy]);
+    let odd = PathBuf::from(format!(r"{}\.\kept.tmp", world.root.display()));
+    let second = Duration::from_secs(1);
+    for (path, bytes, modified, reason) in [
+        (odd, 10, modified, KeptReason::OddPath),
+        (kept.clone(), 11, modified, KeptReason::Changed),
+        (kept.clone(), 10, modified - second, KeptReason::Changed),
+        (kept.clone(), 10, modified + second, KeptReason::Changed),
+    ] {
+        finding.targets[0].companion = Some(Companion::Unchanged { path, identity, bytes, modified });
+        world.refuses(&finding, reason);
+    }
+    finding.targets[0].companion = Some(Companion::Unchanged { path: kept, identity, bytes: 10, modified });
     world.accepts(&finding);
 }
 

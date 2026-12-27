@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use sysinfo::{Disks, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
-use tete_core::host::{Folders, InstalledApp, Launch, Process};
+use tete_core::host::{Folders, InstalledApp, Launch, Process, Reference};
 use tete_core::{Drive, Identity};
 
 use super::mounts::is_local;
@@ -66,7 +66,7 @@ pub fn installed() -> Option<Vec<InstalledApp>> {
     None
 }
 
-pub fn references() -> Option<Vec<PathBuf>> {
+pub fn references() -> Option<Vec<Reference>> {
     None
 }
 

@@ -73,7 +73,7 @@ impl Answers {
         threads.spawn(|| self.processes.give(host.processes()));
         threads.spawn(|| self.installed.give(host.installed()));
         threads.spawn(|| {
-            self.references.give(host.references().map(|paths| References::new(&paths)));
+            self.references.give(host.references().map(|found| References::new(&found)));
         });
         threads.spawn(|| self.launches.give(host.launches()));
         threads.spawn(|| self.installer_busy.give(host.installer_busy()));

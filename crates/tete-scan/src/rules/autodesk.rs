@@ -313,6 +313,7 @@ mod tests {
         assert_eq!(found.targets.len(), 2);
         assert_eq!(found.largest[0].name, "Update.exe");
         assert!(found.guard.unreferenced && found.guard.no_installer);
+        assert_eq!(found.guard.min_age_days, 7);
     }
 
     #[test]
@@ -365,10 +366,25 @@ mod tests {
         pc.file(&format!("{REVIT}/CollaborationCache/A1/x.rvt"), 5 * MB, 40);
         let found = pc.scan(Area::Autodesk);
         assert_eq!(found.rule("win.revit.cache").group, Group::Review);
+        assert_eq!(
+            found.rule("win.revit.cache").guard.owners,
+            ["revit.exe", "revitworker.exe", "revitaccelerator.exe"]
+        );
+        let guard = found.rule("win.revit.journal").guard;
+        assert_eq!((guard.owners, guard.min_age_days), (vec!["revit.exe", "revitworker.exe"], 30));
         pc.run("Programs/Autodesk/Revit 2027/Revit.exe");
         let found = pc.scan(Area::Autodesk);
         assert_eq!(found.rule("win.revit.journal").group, Group::Hold);
         assert_eq!(found.rule("win.revit.cache").group, Group::Hold);
+    }
+
+    #[test]
+    fn not_knowing_whether_revit_runs_keeps_its_journals_out_of_junk() {
+        let mut pc = Pc::new();
+        pc.file(&format!("{REVIT}/Journals/journal.0001.txt"), 2 * MB, 40);
+        assert_eq!(pc.scan(Area::Autodesk).rule("win.revit.journal").group, Group::Junk);
+        pc.host.processes = None;
+        assert_eq!(pc.scan(Area::Autodesk).rule("win.revit.journal").group, Group::Review);
     }
 
     #[test]
