@@ -30,12 +30,28 @@ pub struct Knobs {
     pub references: Option<Vec<Reference>>,
     pub installer_busy: Option<bool>,
     pub identity: HashMap<PathBuf, Option<Identity>>,
+    /// The question about the identity of this path that gets no answer,
+    /// counted from one.
+    pub identity_lost_at: HashMap<PathBuf, u32>,
     pub in_use: HashMap<PathBuf, Option<bool>>,
     pub detour: HashMap<PathBuf, Option<bool>>,
     /// Runs when the list of processes is asked for this many times. A target
     /// asks twice while it is checked and twice more while it is cleared.
     pub at_question: HashMap<u32, Hook>,
     questions: u32,
+}
+
+impl Knobs {
+    /// Counts one question about this path. Is it the one without an answer?
+    fn identity_is_lost(&mut self, path: &Path) -> bool {
+        let Some(left) = self.identity_lost_at.get_mut(path) else { return false };
+        *left -= 1;
+        let lost = *left == 0;
+        if lost {
+            self.identity_lost_at.remove(path);
+        }
+        lost
+    }
 }
 
 pub struct FakeHost(Mutex<Knobs>);
@@ -82,6 +98,9 @@ impl Host for FakeHost {
         self.set().installer_busy
     }
     fn identity(&self, path: &Path) -> Option<Identity> {
+        if self.set().identity_is_lost(path) {
+            return None;
+        }
         let fixed = self.set().identity.get(path).copied();
         fixed.unwrap_or_else(|| SystemHost.identity(path))
     }
@@ -284,6 +303,7 @@ impl World {
             references: Some(vec![needs(Path::new(r"X:\Apps\app.exe"))]),
             installer_busy: Some(false),
             identity: HashMap::new(),
+            identity_lost_at: HashMap::new(),
             in_use: HashMap::new(),
             detour: HashMap::new(),
             at_question: HashMap::new(),

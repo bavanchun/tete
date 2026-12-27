@@ -182,7 +182,9 @@ fn drawings(state: &State, l: Lang) -> Vec<Hint> {
     if !state.drawings.is_empty() {
         list.push(hint(l, "Enter", keys::OPEN_FILE, Act::Enter));
         if !state.layout().wide() {
-            list.push(details(state, l));
+            // Right belongs to the shelves, so here it is another key.
+            let open = hint(l, "Space", words::DETAILS, Act::Details);
+            list.push(if state.details { details(state, l) } else { open });
         }
         list.push(hint(l, "O", keys::FOLDER, Act::Reveal));
     }

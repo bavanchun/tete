@@ -187,6 +187,8 @@ impl State {
         match self.screen {
             Screen::Cleanup => self.toggle_line(),
             Screen::Startup => self.toggle_startup(),
+            // Left and right switch the shelves here.
+            Screen::Drawings if !self.drawings.is_empty() => self.act_on_screen(Act::Details),
             Screen::Health | Screen::Drawings => {}
         }
     }

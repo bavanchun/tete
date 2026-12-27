@@ -164,15 +164,14 @@ fn refusals(scratch: &Scratch) {
     assert_eq!(fs::read_to_string(&dotted).unwrap(), "dot");
     fs::remove_file(&dotted).unwrap();
 
-    // Larger than the whole bin. The space is reserved, never written.
-    let room = SystemTrash.room(&scratch.0).unwrap();
-    let huge = scratch.file("huge.bin", "");
-    let grown = fs::OpenOptions::new().write(true).open(&huge).and_then(|file| file.set_len(room + 1));
-    if grown.is_ok() {
-        assert_eq!(SystemTrash.recycle(&huge, &expected(&huge)), Err(TrashError::Refused));
-        assert!(huge.exists());
-    }
-    fs::remove_file(&huge).unwrap();
+    // Said to be larger than the whole bin. The file itself stays small: a real
+    // one of that size could make Windows drop older items of the user if this
+    // refusal ever broke.
+    let huge = scratch.file("huge.bin", "small");
+    let mut said = expected(&huge);
+    said.contents[0].entry.bytes = SystemTrash.room(&scratch.0).unwrap() + 1;
+    assert_eq!(SystemTrash.recycle(&huge, &said), Err(TrashError::Refused));
+    assert_eq!(fs::read_to_string(&huge).unwrap(), "small");
 }
 
 fn restoring_never_overwrites(scratch: &Scratch) {

@@ -177,6 +177,15 @@ pub fn read(scan: &Scan, folder: &Path) -> Option<Reading> {
             return None;
         }
     };
+    Some(gather(
+        scan,
+        listing.map(|item| item.and_then(|item| Ok(Entry::new(item.file_name(), &item.metadata()?)))),
+    ))
+}
+
+/// Keeps what could be read. One thing that could not, and the folder does not
+/// count as whole.
+fn gather(scan: &Scan, listing: impl Iterator<Item = io::Result<Entry>>) -> Reading {
     let mut entries = Vec::new();
     let mut whole = true;
     let mut bytes = 0_u64;
@@ -186,7 +195,7 @@ pub fn read(scan: &Scan, folder: &Path) -> Option<Reading> {
             whole = false;
             break;
         }
-        match item.and_then(|item| Ok(Entry::new(item.file_name(), &item.metadata()?))) {
+        match item {
             Ok(entry) => {
                 files += u64::from(entry.is_file());
                 bytes = bytes.saturating_add(entry.bytes);
@@ -196,7 +205,7 @@ pub fn read(scan: &Scan, folder: &Path) -> Option<Reading> {
         }
     }
     scan.looked_at(files, bytes);
-    Some(Reading { entries, whole })
+    Reading { entries, whole }
 }
 
 fn note(scan: &Scan, error: &io::Error) {
@@ -535,6 +544,23 @@ mod tests {
         assert!(measure(&scan, &[pc.path("Temp/a")])[0].whole());
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(!measure(&scan, &[pc.path("Temp/a")])[0].whole());
+    }
+
+    #[test]
+    fn a_listing_that_breaks_off_halfway_is_not_whole() {
+        let pc = Pc::new();
+        let stop = AtomicBool::new(false);
+        let answers = Answers::default();
+        let scan = Scan::new(&pc.host, pc.now, &stop, &|_| {}, &answers);
+        let read = |halfway| gather(&scan, [Ok(plain_file(1)), halfway, Ok(plain_file(2))].into_iter());
+        let complete = read(Ok(plain_file(4)));
+        assert!(complete.whole);
+        assert_eq!(complete.entries.len(), 3);
+        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied, ErrorKind::Other] {
+            let broken = read(Err(kind.into()));
+            assert!(!broken.whole, "{kind:?}");
+            assert_eq!(broken.entries.len(), 2);
+        }
     }
 
     #[test]

@@ -248,6 +248,17 @@ fn a_target_without_identity_stays() {
     world.refuses(&finding, KeptReason::Unknown);
 }
 
+/// The drive is checked first and asks for the identity too, so it is the
+/// second question that decides whether this is the scanned folder.
+#[test]
+fn a_target_whose_identity_gets_lost_after_the_drive_check_stays() {
+    let (world, folder, finding) = good("identity-lost");
+    world.host.set().identity_lost_at.insert(folder.clone(), 2);
+    world.refuses(&finding, KeptReason::Unknown);
+    assert!(!world.host.set().identity_lost_at.contains_key(&folder), "nobody asked twice");
+    world.accepts(&finding);
+}
+
 #[test]
 fn a_junction_stays_and_so_does_what_it_points_to() {
     let (world, folder, _) = good("junction");
@@ -826,6 +837,29 @@ fn a_broken_or_linked_companion_holds_the_target() {
     let kept_mod = fs::symlink_metadata(&kept).unwrap().modified().unwrap();
     finding.targets[0].companion =
         Some(Companion::Unchanged { path: kept, identity: kept_id, bytes: 10, modified: kept_mod });
+    world.accepts(&finding);
+}
+
+/// Windows gives a folder with many names in it a size, so a size alone does
+/// not make it a file.
+#[test]
+fn a_folder_in_place_of_the_main_file_holds_the_target() {
+    const NAMES_THAT_GIVE_A_FOLDER_A_SIZE: usize = 300;
+    let world = World::new("companion-folder");
+    let copy = world.file("copy.tmp");
+    let main = world.root.join("main.rvt");
+    fs::create_dir(&main).unwrap();
+    for at in 0..NAMES_THAT_GIVE_A_FOLDER_A_SIZE {
+        fs::write(main.join(format!("a name that takes some room {at}")), "").unwrap();
+    }
+    assert!(fs::symlink_metadata(&main).unwrap().len() > 0);
+    let not_older_than = SystemTime::UNIX_EPOCH;
+    let mut finding = world.finding(&[&copy]);
+    finding.targets[0].companion = Some(Companion::NewerMain { path: main.clone(), not_older_than });
+    world.refuses(&finding, KeptReason::Changed);
+
+    fs::remove_dir_all(&main).unwrap();
+    fs::write(&main, "a drawing").unwrap();
     world.accepts(&finding);
 }
 

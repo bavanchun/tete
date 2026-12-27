@@ -166,9 +166,19 @@ fn about(ui: &mut Ui, state: &State, area: Rect) {
     let paper = state.layout().paper(area);
     preview(ui, state, paper);
     panel.go_to(paper.bottom() + 1);
-    panel.title(ui, &text::cut_middle(&file.name, 2 * paper.w - 2));
-    panel.skip();
     let outgrown = state.drawings.outgrown_by(file);
+    let warning = outgrown.map(|(old, new)| words::outgrown(l, old, new));
+    // The facts and the warning always fit. What is left goes to the empty
+    // rows first, and then to a second row for a long name.
+    let facts = 3 + i32::from(file.backups > 0);
+    let must = 1 + facts + warning.as_ref().map_or(0, |line| panel.rows(line));
+    let gaps = 1 + i32::from(warning.is_some());
+    let spare = panel.left() - must;
+    let name = if spare > gaps { 2 * paper.w - 2 } else { paper.w };
+    panel.title(ui, &text::cut_middle(&file.name, name));
+    if spare > 0 {
+        panel.skip();
+    }
     let release_ink = if outgrown.is_some() { color::WARN } else { color::INK };
     panel.pair(ui, &words::RELEASE, &words::long_release(l, file), release_ink);
     panel.pair(ui, &words::SIZE, &l.size(file.bytes), color::INK);
@@ -176,9 +186,11 @@ fn about(ui: &mut Ui, state: &State, area: Rect) {
     if file.backups > 0 {
         panel.pair(ui, &words::BACKUPS, &words::backups(l, file.backups), color::MUTED);
     }
-    if let Some((old, new)) = outgrown {
-        panel.skip();
-        panel.say(ui, &words::outgrown(l, old, new), color::WARN);
+    if let Some(warning) = warning {
+        if spare > 1 {
+            panel.skip();
+        }
+        panel.say(ui, &warning, color::WARN);
     }
 }
 

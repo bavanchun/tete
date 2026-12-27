@@ -121,25 +121,29 @@ fn about(ui: &mut Ui, state: &State, area: Rect) {
     };
     panel.say(ui, line.get(l), ink);
     panel.skip();
-    match &app.about {
-        Some(about) => panel.section(ui, &words::WHAT, about.get(l), color::INK),
-        None => panel.section(ui, &words::WHAT, words::UNKNOWN_APP.get(l), color::MUTED),
-    }
+    let (unknown, later, nameless) = (words::UNKNOWN_APP, words::JUST_LATER, words::NO_MAKER);
+    let what = match &app.about {
+        Some(about) => (words::WHAT, about.get(l), color::INK),
+        None => (words::WHAT, unknown.get(l), color::MUTED),
+    };
     let when = if app.enabled { words::IF_OFF } else { words::WHILE_OFF };
-    panel.section(ui, &when, app.without.as_ref().unwrap_or(&words::JUST_LATER).get(l), color::INK);
-    let maker = app.publisher.trim();
-    if maker.is_empty() {
-        panel.section(ui, &words::MAKER, words::NO_MAKER.get(l), color::MUTED);
-    } else {
-        panel.section(ui, &words::MAKER, maker, color::INK);
-    }
+    let maker = match app.publisher.trim() {
+        "" => (words::MAKER, nameless.get(l), color::MUTED),
+        maker => (words::MAKER, maker, color::INK),
+    };
     let whom = match (app.switch, app.scope) {
         (Switch::Settings, _) => words::ON_SYSTEM_PAGE,
         (Switch::Here, Scope::User) => words::YOU,
         (Switch::Here, Scope::Machine) => words::EVERYONE,
     };
-    panel.section(ui, &words::APPLIES_TO, whom.get(l), color::MUTED);
+    let mut sections = vec![
+        what,
+        (when, app.without.as_ref().unwrap_or(&later).get(l), color::INK),
+        maker,
+        (words::APPLIES_TO, whom.get(l), color::MUTED),
+    ];
     if app.about.is_none() {
-        panel.section(ui, &words::COMMAND, &app.command, color::MUTED);
+        sections.push((words::COMMAND, &app.command, color::MUTED));
     }
+    panel.sections(ui, &sections);
 }

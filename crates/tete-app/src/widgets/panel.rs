@@ -31,8 +31,14 @@ impl Panel {
         self.y += 1;
     }
 
-    const fn left(&self) -> i32 {
+    /// Rows that are still free.
+    pub const fn left(&self) -> i32 {
         self.end - self.y
+    }
+
+    /// Rows that this text takes when nothing is cut.
+    pub fn rows(&self, line: &str) -> i32 {
+        text::wrap(line, self.width).len() as i32
     }
 
     pub fn title(&mut self, ui: &mut Ui, line: &str) {
@@ -74,21 +80,44 @@ impl Panel {
 
     /// A label with text below it, and an empty row after it.
     pub fn section(&mut self, ui: &mut Ui, label: &Phrase, line: &str, ink: Rgb) {
+        if self.block(ui, label, line, ink) {
+            self.skip();
+        }
+    }
+
+    /// A label with text below it. Says whether there was anything to write
+    /// and room for it.
+    fn block(&mut self, ui: &mut Ui, label: &Phrase, line: &str, ink: Rgb) -> bool {
         if line.is_empty() || self.left() < 2 {
-            return;
+            return false;
         }
         let label = label.get(ui.lang).to_owned();
         self.label(ui, &label);
         self.lines(ui, 0, line, ink.into());
-        self.skip();
+        true
     }
 
-    /// Reasons with a mark for each. `more` words the count of the rest.
+    /// Several sections. The empty rows between them give way before any text
+    /// does.
+    pub fn sections(&mut self, ui: &mut Ui, sections: &[(Phrase, &str, Rgb)]) {
+        let rows: i32 = sections.iter().map(|(_, line, _)| 1 + self.rows(line)).sum();
+        let gaps = sections.len() as i32 - 1;
+        let roomy = rows + gaps <= self.left();
+        for (label, line, ink) in sections {
+            if self.block(ui, label, line, *ink) && roomy {
+                self.skip();
+            }
+        }
+    }
+
+    /// Reasons with a mark for each. `more` words the count of the rest, and
+    /// `below` is what has to stay free for the text that follows.
     pub fn reasons(
         &mut self,
         ui: &mut Ui,
         label: &Phrase,
         reasons: &[(bool, &str)],
+        below: i32,
         more: impl Fn(usize) -> String,
     ) {
         if reasons.is_empty() || self.left() < 2 {
@@ -100,7 +129,7 @@ impl Panel {
             let height = text::wrap(reason, self.width - 2).len() as i32;
             let last = i + 1 == reasons.len();
             // One row stays free for the count, unless nothing follows.
-            if height > self.left() - i32::from(!last) {
+            if height > self.left() - below - i32::from(!last) {
                 self.say(ui, &more(reasons.len() - i), color::DIM);
                 break;
             }

@@ -29,8 +29,10 @@ fn group(ui: &mut Ui, panel: &mut Panel, state: &State, group: Group) {
     panel.say(ui, &line, color::MOON);
     panel.skip();
     let reasons: Vec<(bool, &str)> = about.reasons.iter().map(|(good, text)| (*good, text.get(l))).collect();
-    panel.reasons(ui, &about.heading, &reasons, |n| words::more_reasons(l, n));
-    panel.say(ui, about.closing.get(l), color::MUTED);
+    let closing = about.closing.get(l);
+    let below = 1 + panel.rows(closing);
+    panel.reasons(ui, &about.heading, &reasons, below, |n| words::more_reasons(l, n));
+    panel.say(ui, closing, color::MUTED);
 }
 
 fn finding(ui: &mut Ui, panel: &mut Panel, entry: &Entry) {
@@ -47,13 +49,16 @@ fn finding(ui: &mut Ui, panel: &mut Panel, entry: &Entry) {
     panel.skip();
     panel.section(ui, &words::WHAT, finding.about.get(l), color::INK);
     let reasons: Vec<(bool, &str)> = finding.evidence.iter().map(|e| (e.supports, e.text.get(l))).collect();
-    panel.reasons(ui, &words::why(finding.group), &reasons, |n| words::more_reasons(l, n));
+    let outcome = finding.outcome.get(l);
+    // An empty row, the label and the text.
+    let below = 2 + panel.rows(outcome);
+    panel.reasons(ui, &words::why(finding.group), &reasons, below, |n| words::more_reasons(l, n));
     let after = match finding.group {
         Group::Hold => words::NEXT,
         _ if is_app => words::IF_UNINSTALLED,
         _ => words::IF_CLEARED,
     };
-    panel.section(ui, &after, finding.outcome.get(l), color::INK);
+    panel.section(ui, &after, outcome, color::INK);
     let parts: Vec<(&str, String)> =
         finding.largest.iter().map(|part| (part.name.as_str(), l.size(part.bytes))).collect();
     panel.table(ui, &words::LARGEST, &parts);

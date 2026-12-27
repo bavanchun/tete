@@ -274,7 +274,7 @@ fn drawings(album: &mut Album, lang: Lang, size: (i32, i32)) -> Result<(), Failu
     album.add("drawings-ask", &session)?;
     session.press(&[Key::Esc, Key::End]);
     if size.0 < 100 {
-        session.app.input(Input::Click { x: 0, y: 0, double: false }, session.now);
+        session.press(&[Key::Char(' ')]);
     }
     album.add("drawings-blank", &session)?;
     session.press(&"/mong".chars().map(Key::Char).collect::<Vec<_>>());

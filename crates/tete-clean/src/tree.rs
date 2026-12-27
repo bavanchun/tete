@@ -1,5 +1,6 @@
 //! Reading everything inside a target.
 
+use std::ffi::OsString;
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -58,13 +59,12 @@ impl Tree {
         tree.add(host, top, top, &found, &mut folders)?;
         let mut entries = 0;
         while let Some(folder) = folders.pop() {
-            for entry in fs::read_dir(literal(&folder)).map_err(|error| unread(&error))? {
-                let entry = entry.map_err(|error| unread(&error))?;
+            let listing = fs::read_dir(literal(&folder)).map_err(|error| unread(&error))?;
+            each_name(listing.map(|entry| Ok(entry?.file_name())), |name| {
                 entries += 1;
                 if entries > most_entries || Instant::now() > deadline {
                     return Err(KeptReason::Incomplete);
                 }
-                let name = entry.file_name();
                 if !name.to_str().is_some_and(is_plain_name) {
                     return Err(KeptReason::OddPath);
                 }
@@ -78,8 +78,8 @@ impl Tree {
                 // Not what the folder says about it: that can be outdated if the
                 // file was written through a second hard link.
                 let found = fs::symlink_metadata(literal(&path)).map_err(|error| unread(&error))?;
-                tree.add(host, top, &path, &found, &mut folders)?;
-            }
+                tree.add(host, top, &path, &found, &mut folders)
+            })?;
         }
         tree.files.sort_unstable();
         tree.contents.sort_unstable();
@@ -125,6 +125,18 @@ impl Tree {
     }
 }
 
+/// Visits every name in a folder. A listing that breaks off is an error, not
+/// the end: what comes after the break is unknown.
+fn each_name(
+    listing: impl Iterator<Item = io::Result<OsString>>,
+    mut visit: impl FnMut(OsString) -> Result<(), KeptReason>,
+) -> Result<(), KeptReason> {
+    for name in listing {
+        visit(name.map_err(|error| unread(&error))?)?;
+    }
+    Ok(())
+}
+
 /// The later of creation and last write. An unpacked file keeps an old write
 /// time, a rewritten one an old creation time.
 fn newest_time(found: &Metadata) -> Result<SystemTime, KeptReason> {
@@ -142,5 +154,34 @@ fn unread(error: &io::Error) -> KeptReason {
         // It was there a moment ago, so somebody is at work in this folder.
         io::ErrorKind::NotFound => KeptReason::Changed,
         _ => KeptReason::Incomplete,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listing_that_breaks_off_halfway_is_refused() {
+        let read = |broken: Option<io::ErrorKind>| {
+            let halfway = broken.map_or_else(|| Ok("b".into()), |kind| Err(kind.into()));
+            each_name([Ok("a".into()), halfway, Ok("c".into())].into_iter(), |_| Ok(()))
+        };
+        assert_eq!(read(None), Ok(()));
+        assert_eq!(read(Some(io::ErrorKind::PermissionDenied)), Err(KeptReason::Incomplete));
+        assert_eq!(read(Some(io::ErrorKind::Other)), Err(KeptReason::Incomplete));
+        assert_eq!(read(Some(io::ErrorKind::NotFound)), Err(KeptReason::Changed));
+    }
+
+    #[test]
+    fn a_name_that_is_refused_ends_the_listing() {
+        let mut seen = Vec::new();
+        let names = ["a", "b", "c"].map(|name| Ok(name.into()));
+        let result = each_name(names.into_iter(), |name| {
+            seen.push(name);
+            if seen.len() == 2 { Err(KeptReason::OddPath) } else { Ok(()) }
+        });
+        assert_eq!(result, Err(KeptReason::OddPath));
+        assert_eq!(seen, ["a", "b"]);
     }
 }

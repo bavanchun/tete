@@ -1,11 +1,13 @@
 //! Nothing on the screen may be cut off or written over.
 
-use tete_core::Lang;
+use tete_core::{Evidence, Lang, Phrase, RecordKind, StartupApp};
 use tete_ui::text::{compose, width};
 use tete_ui::{Glyph, Key};
 
 use super::{BOTH, Session, data};
 use crate::Msg;
+use crate::state::health::Issue;
+use crate::words::{cleanup, drawings, startup};
 
 /// Everything that was written has to be on the screen, whole.
 fn check(s: &Session, place: &str) {
@@ -51,6 +53,11 @@ fn tour(lang: Lang, (w, h): (i32, i32)) {
             s.key(Key::Right);
             check(&s, &place(&format!("{screen}, details")));
             s.key(Key::Left);
+            if screen == "4" {
+                s.keys(" ");
+                check(&s, &place("4, details"));
+                s.keys(" ");
+            }
             s.key(Key::Down);
         }
         s.keys(" ");
@@ -91,6 +98,196 @@ fn every_text_is_whole_at_every_size() {
     for lang in BOTH {
         for size in [(80, 24), (99, 27), (100, 28), (111, 29), (112, 30), (120, 30), (160, 45), (240, 60)] {
             tour(lang, size);
+        }
+    }
+}
+
+/// The smallest window, and the smallest one with the details at the side.
+const TIGHT: [(i32, i32); 2] = [(80, 24), (100, 28)];
+
+/// Is this text there to the end, on as many rows as it takes?
+fn shows(s: &Session, text: &str) -> bool {
+    let words = |line: &str| compose(line).split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    let wanted = words(text);
+    s.app.written.iter().any(|(x, y, _)| {
+        let below = s.app.written.iter().filter(|(at, row, _)| at == x && row >= y);
+        let found: Vec<String> = below.flat_map(|(_, _, line)| words(line)).collect();
+        found.starts_with(&wanted)
+    })
+}
+
+fn at_details(lang: Lang, (w, h): (i32, i32), screen: &str) -> Session {
+    let mut s = Session::settled(lang);
+    s.resize(w, h);
+    s.keys(screen);
+    s
+}
+
+#[test]
+fn the_details_of_a_startup_app_show_every_section() {
+    for lang in BOTH {
+        for size in TIGHT {
+            let mut s = at_details(lang, size, "3");
+            for _ in data::startup() {
+                s.key(Key::Right);
+                let id = s.app.state.startup.current(&s.app.state.settings.pins).unwrap().id.clone();
+                let app: StartupApp = data::startup().into_iter().find(|app| app.id == id).unwrap();
+                let place = format!("{id}, {}, {size:?}\n{}", lang.code(), s.text());
+                let when = if app.enabled { startup::IF_OFF } else { startup::WHILE_OFF };
+                for label in [startup::WHAT, when, startup::MAKER, startup::APPLIES_TO] {
+                    assert!(shows(&s, label.get(lang)), "{label:?} is missing: {place}");
+                }
+                match &app.about {
+                    Some(about) => assert!(shows(&s, about.get(lang)), "{place}"),
+                    // The text sends the reader to the command. Beside the list
+                    // there is only room for the start of a long path.
+                    None if size.0 < 100 => assert!(shows(&s, &app.command), "{place}"),
+                    None => assert!(shows(&s, startup::COMMAND.get(lang)), "{place}"),
+                }
+                s.key(Key::Left);
+                s.key(Key::Down);
+            }
+        }
+    }
+}
+
+#[test]
+fn many_reasons_leave_room_for_what_happens_next() {
+    for lang in BOTH {
+        for size in TIGHT {
+            for count in [1, 3, 8, 20] {
+                let mut s = Session::new(lang);
+                s.resize(size.0, size.1);
+                let mut finding = data::findings().remove(0);
+                let reason = |at| Evidence::yes(Phrase::same(format!("reason {at} of this finding")));
+                finding.evidence = (0..count).map(reason).collect();
+                let outcome = finding.outcome.clone();
+                s.hear(Msg::Found(Box::new(finding)));
+                s.finish(14);
+                s.keys("2");
+                s.key(Key::Home);
+                s.key(Key::Down);
+                s.key(Key::Right);
+                let place = format!("{count} reasons, {}, {size:?}\n{}", lang.code(), s.text());
+                assert!(shows(&s, cleanup::IF_CLEARED.get(lang)), "{place}");
+                assert!(shows(&s, outcome.get(lang)), "{place}");
+                let shown =
+                    (0..count).filter(|at| shows(&s, &format!("reason {at} of this finding"))).count();
+                assert!(shown > 0, "{place}");
+                let rest = cleanup::more_reasons(lang, count - shown);
+                assert_eq!(shows(&s, &rest), shown < count, "{place}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_drawing_can_be_looked_at_without_a_mouse() {
+    for lang in BOTH {
+        let mut s = Session::settled(lang);
+        s.resize(80, 24);
+        s.keys("4");
+        assert!(s.sees(&format!("Space {}", crate::words::DETAILS.get(lang))), "{}", s.text());
+        s.keys(" ");
+        assert!(shows(&s, drawings::FOLDER.get(lang)), "{}", s.text());
+        s.key(Key::Left);
+        assert!(!shows(&s, drawings::FOLDER.get(lang)), "{}", s.text());
+        let shelf = s.app.state.drawings.shelf;
+        s.key(Key::Right);
+        assert_ne!(s.app.state.drawings.shelf, shelf);
+        // Inside a search it is a letter like any other.
+        s.keys("/a b");
+        assert_eq!(s.app.state.drawings.query, "a b");
+    }
+}
+
+#[test]
+fn the_smallest_window_says_in_full_what_waits_in_the_bin() {
+    for lang in BOTH {
+        let mut s = Session::settled(lang);
+        s.resize(80, 24);
+        s.keys("2");
+        s.key(Key::Home);
+        s.keys("a");
+        s.key(Key::Enter);
+        s.key(Key::Enter);
+        s.answer_clean(&[]);
+        s.key(Key::Esc);
+        s.keys("1");
+        s.wait(6.0);
+        let bytes = s.app.state.journal.waiting_bytes();
+        assert!(bytes > 10 << 30);
+        let (title, detail) = crate::words::health::issue(lang, &Issue::Waiting(bytes));
+        assert!(s.sees(&title) && s.sees(&detail), "{title:?}\n{}", s.text());
+        check_whole(&s, "waiting");
+    }
+}
+
+#[test]
+fn every_line_of_a_long_log_can_be_reached_in_the_smallest_window() {
+    const RECORDS: u64 = 60;
+    for lang in BOTH {
+        let mut s = Session::settled(lang);
+        s.resize(80, 24);
+        let mut records = Vec::new();
+        for at in 0..RECORDS {
+            let mut record = data::journal().remove(1);
+            record.id = RECORDS - at;
+            record.kind = RecordKind::Pinned { name: format!("app {at}."), pinned: true };
+            records.push(record);
+        }
+        s.hear(Msg::Journal(records));
+        s.keys("n");
+        s.wait(0.5);
+        for at in 0..RECORDS {
+            assert!(s.sees(&format!("app {at}.")), "{at}\n{}", s.text());
+            check(&s, "long log");
+            s.key(Key::Down);
+        }
+    }
+}
+
+#[test]
+fn a_group_is_explained_to_the_end() {
+    for lang in BOTH {
+        for size in TIGHT {
+            let mut s = at_details(lang, size, "2");
+            for group in tete_core::Group::ALL {
+                s.app.state.cleanup.cursor = crate::state::cleanup::Cursor::Head(group);
+                s.app.state.details = true;
+                s.frame();
+                let about = cleanup::group(group);
+                let place = format!("{group:?}, {}, {size:?}\n{}", lang.code(), s.text());
+                assert!(shows(&s, about.closing.get(lang)), "{place}");
+                for (_, reason) in &about.reasons {
+                    assert!(shows(&s, reason.get(lang)), "{place}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_name_does_not_push_out_the_warning_about_an_old_drawing() {
+    let long = "Đồ án bê tông cốt thép 2 - nhà 5 tầng ".repeat(4);
+    for lang in BOTH {
+        for size in TIGHT {
+            for (name, backups) in [("short", 0), ("short", 7), (long.as_str(), 0), (long.as_str(), 7)] {
+                let mut s = Session::new(lang);
+                s.resize(size.0, size.1);
+                let mut files = data::drawings();
+                let old = files.iter_mut().find(|file| file.release == Some(2024)).unwrap();
+                (old.name, old.backups) = (format!("{name}.rvt"), backups);
+                s.hear(Msg::Drawings(files));
+                s.keys("4 ");
+                while s.app.state.drawings.current().unwrap().file.release != Some(2024) {
+                    s.key(Key::Down);
+                }
+                let place = format!("{name}, {backups}, {}, {size:?}\n{}", lang.code(), s.text());
+                assert!(shows(&s, &drawings::outgrown(lang, 2024, 2027)), "{place}");
+                assert!(shows(&s, drawings::FOLDER.get(lang)), "{place}");
+                assert_eq!(shows(&s, &drawings::backups(lang, backups)), backups > 0, "{place}");
+            }
         }
     }
 }

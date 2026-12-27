@@ -162,7 +162,8 @@ pub fn more(l: Lang, count: usize) -> String {
 }
 
 pub fn more_reasons(l: Lang, count: usize) -> String {
-    l.pick(format!("và {count} lý do nữa"), format!("and {count} more reasons"))
+    let more = l.many(count as u64, "lý do nữa", "more reason", "more reasons");
+    l.pick(format!("và {more}"), format!("and {more}"))
 }
 
 pub fn progress(l: Lang, scan: Scan) -> String {

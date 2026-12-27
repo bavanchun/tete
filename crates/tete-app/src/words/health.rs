@@ -83,7 +83,7 @@ pub fn issue(l: Lang, issue: &Issue) -> (String, String) {
             (
                 l.pick(
                     format!("{size} đang chờ trong Thùng rác"),
-                    format!("{size} waiting in the Recycle Bin"),
+                    format!("{size} still in the Recycle Bin"),
                 ),
                 same("Xóa hẳn thì ổ đĩa mới rộng ra", "Delete it for good to gain the space"),
             )

@@ -1,7 +1,7 @@
 //! Putting things back, and deleting them for good.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tete_core::{TrashError, TrashRef};
 
@@ -192,24 +192,64 @@ impl Cleaner {
         if !is_missing(&item.path).ok_or(KeptReason::Unknown)? {
             return Err(KeptReason::Occupied);
         }
-        // Folders that are gone will be made again. Dangling links and
-        // unreadable folders must fail closed instead of being skipped.
-        let mut existing = Vec::new();
-        for folder in item.path.ancestors().skip(1) {
-            match is_missing(folder) {
-                Some(true) if existing.is_empty() => continue,
-                Some(false) => existing.push(folder),
-                Some(true) | None => return Err(KeptReason::Unknown),
-            }
-        }
-        // Then the drive itself is missing.
-        if existing.is_empty() {
-            return Err(KeptReason::Unknown);
-        }
-        is_direct(&*self.host, existing.into_iter())
+        is_direct(&*self.host, existing_above(&item.path, is_missing)?.into_iter())
     }
 
     fn note(&self, event: Event) -> Result<(), KeptReason> {
         self.journal.write(event).map(|_| ()).map_err(|_| KeptReason::JournalFailed)
+    }
+}
+
+/// The folders above that are there. Those that are gone will be made again,
+/// but only below the ones that exist: a gap further up, or a folder that
+/// cannot be asked about, means that somebody is at work there.
+fn existing_above(path: &Path, is_missing: impl Fn(&Path) -> Option<bool>) -> Result<Vec<&Path>, KeptReason> {
+    let mut existing = Vec::new();
+    for folder in path.ancestors().skip(1) {
+        match is_missing(folder) {
+            Some(true) if existing.is_empty() => {}
+            Some(false) => existing.push(folder),
+            Some(true) | None => return Err(KeptReason::Unknown),
+        }
+    }
+    // Then the drive itself is missing.
+    if existing.is_empty() { Err(KeptReason::Unknown) } else { Ok(existing) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The answers from the folder right above the item up to the drive.
+    fn above(answers: [Option<bool>; 3]) -> Result<usize, KeptReason> {
+        let path = PathBuf::from_iter(["/", "a", "b", "item"]);
+        let depth = |folder: &Path| folder.components().count();
+        let top = depth(&path) - 1;
+        existing_above(&path, |folder| answers[top - depth(folder)]).map(|found| found.len())
+    }
+
+    #[test]
+    fn folders_that_are_gone_right_above_the_item_are_no_obstacle() {
+        assert_eq!(above([Some(false), Some(false), Some(false)]), Ok(3));
+        assert_eq!(above([Some(true), Some(false), Some(false)]), Ok(2));
+        assert_eq!(above([Some(true), Some(true), Some(false)]), Ok(1));
+    }
+
+    #[test]
+    fn a_folder_that_vanishes_above_an_existing_one_stops() {
+        assert_eq!(above([Some(false), Some(true), Some(false)]), Err(KeptReason::Unknown));
+        assert_eq!(above([Some(true), Some(false), Some(true)]), Err(KeptReason::Unknown));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_asked_about_stops() {
+        assert_eq!(above([None, Some(false), Some(false)]), Err(KeptReason::Unknown));
+        assert_eq!(above([Some(true), None, Some(false)]), Err(KeptReason::Unknown));
+        assert_eq!(above([Some(false), Some(false), None]), Err(KeptReason::Unknown));
+    }
+
+    #[test]
+    fn without_a_drive_there_is_no_way_back() {
+        assert_eq!(above([Some(true), Some(true), Some(true)]), Err(KeptReason::Unknown));
     }
 }
