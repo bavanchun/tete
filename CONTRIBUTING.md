@@ -33,11 +33,25 @@ When two of them pull in different directions, the higher one wins.
 
 ## Git
 
-- `main` always works. Changes arrive through a branch and a pull request.
-- Branch names: `feat/…`, `fix/…`, `docs/…`, `chore/…`.
+| Branch | Holds | Release made from it |
+| --- | --- | --- |
+| `main` | the latest stable code | stable, `v1.2.3` |
+| `dev` | the next version, always building | beta, `v1.2.3-beta.1` |
+| `feat/…`, `fix/…`, `docs/…`, `chore/…` | one piece of work | none |
+
+- Work starts from `dev` and comes back to it through a pull request.
+- `dev` reaches `main` through a pull request when a version is ready to be called stable.
+- A fix that cannot wait starts from `main`, and `main` is merged back into `dev`.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/), in English, in the imperative mood. One idea per commit.
 - Keep pull requests small. Say what changed, why, and how you checked it.
 - Never commit keys, passwords, scans of a personal computer or copyrighted sample files.
+
+## Releasing
+
+1. Set the version in `Cargo.toml` and run `cargo check` so that `Cargo.lock` follows.
+2. Add a section for that version to `CHANGELOG.md`.
+3. Merge, then tag that commit: `v` followed by the version, for example `v0.1.0-beta.1`.
+4. Push the tag. The release workflow tests, builds the Windows program and publishes it with its checksum. A version with a suffix is published as a pre-release.
 
 ## Before opening a pull request
 

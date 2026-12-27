@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Check that the tag matches the version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          test "v$version" = "$GITHUB_REF_NAME"
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p tete
+      - name: Package
+        shell: bash
+        run: |
+          name="tete-$GITHUB_REF_NAME-windows-x86_64"
+          mkdir "$name"
+          cp target/release/tete.exe LICENSE README.md README.vi.md CHANGELOG.md "$name"
+          7z a "$name.zip" "$name"
+          sha256sum "$name.zip" > "$name.zip.sha256"
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v tag="${GITHUB_REF_NAME#v}" '
+            /^## \[/ { wanted = index($0, "[" tag "]") > 0; next }
+            /^\[[^]]*\]: / { next }
+            wanted' CHANGELOG.md > notes.md
+          test -s notes.md
+          case "$GITHUB_REF_NAME" in
+            *-*) channel=--prerelease ;;
+            *) channel=--latest ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" tete-*.zip tete-*.zip.sha256 \
+            --title "Tê Tê $GITHUB_REF_NAME" --notes-file notes.md --verify-tag $channel

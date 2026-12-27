@@ -1,0 +1,19 @@
+name: Bug
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: And what you expected instead. Leave out personal paths and names.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Version
+      description: The output of `tete --version`
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Windows version
