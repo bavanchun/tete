@@ -96,15 +96,12 @@ fn all(answers: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
 fn idle(scan: &Scan, folder: &Path) -> Option<bool> {
     /// Asking about more files than this takes too long.
     const MOST_FILES: usize = 2_000;
-    if scan.quiet(folder)? {
-        let files = walk::files(scan, folder);
-        if files.len() > MOST_FILES {
-            return None;
-        }
-        all(scan.free(&files))
-    } else {
-        Some(false)
+    let files = walk::files(scan, folder);
+    if !scan.quiet(folder, files.as_deref())? {
+        return Some(false);
     }
+    let files = files.filter(|files| files.len() <= MOST_FILES)?;
+    all(scan.free(&files))
 }
 
 /// A cache that one program fills and can fill again.

@@ -49,6 +49,7 @@ pub fn run(scan: &Scan) {
 
 fn report_forgotten(scan: &Scan, temp: &Path, mut files: Vec<Item>) {
     files.sort_by_key(|item| std::cmp::Reverse(item.tree.bytes));
+    let more = files.len() > MOST_TARGETS;
     files.truncate(MOST_TARGETS);
     let paths: Vec<PathBuf> = files.iter().map(|item| item.path.clone()).collect();
     let mut free = Vec::new();
@@ -91,12 +92,22 @@ fn report_forgotten(scan: &Scan, temp: &Path, mut files: Vec<Item>) {
     .wait_while(installers == Some(false), words::installer_reason(), words::finish_installing())
     .guard(guard())
     .reveal(temp)
+    .cut_short(more)
     .close(scan, kept);
 }
 
 /// A document in the temporary folder may be a rescue copy, or a file that was
 /// opened straight from a mail or an archive and edited there.
-fn report_personal(scan: &Scan, temp: &Path, files: Vec<Item>) {
+fn report_personal(scan: &Scan, temp: &Path, mut files: Vec<Item>) {
+    let mut unreferenced = Vec::new();
+    files.retain(|item| {
+        let loose = scan.unreferenced(&item.path, temp);
+        if loose != Some(false) {
+            unreferenced.push(loose);
+        }
+        loose != Some(false)
+    });
+    let installers = scan.installers_idle();
     Case::new(
         "win.temp.personal",
         Area::Temp,
@@ -119,7 +130,10 @@ fn report_personal(scan: &Scan, temp: &Path, files: Vec<Item>) {
         "Có thể là bản cứu hoặc file bạn từng mở thẳng",
         "May be rescue copies or files you opened directly",
     ))
-    .guard(Guard { min_age_days: MIN_DAYS, ..Guard::default() })
+    .prove(all(unreferenced), words::nothing_points_here(), words::something_points_here())
+    .prove(installers, words::no_installer(), words::installer_running())
+    .wait_while(installers == Some(false), words::installer_reason(), words::finish_installing())
+    .guard(guard())
     .reveal(temp)
     .close(scan, files);
 }
@@ -152,6 +166,7 @@ fn report_recent(scan: &Scan, temp: &Path, items: Vec<Item>) {
 mod tests {
     use tete_core::{Area, Group};
 
+    use crate::case::MOST_TARGETS;
     use crate::testing::{MB, Pc};
 
     #[test]
@@ -230,5 +245,35 @@ mod tests {
         assert!(found.none("win.temp.file"));
         assert_eq!(found.rule("win.temp.personal").group, Group::Review);
         assert_eq!(found.rule("win.temp.personal").files, 2);
+    }
+
+    #[test]
+    fn documents_wait_for_installers_and_stay_when_something_needs_them() {
+        let mut pc = Pc::new();
+        pc.file("Temp/a.zip", 2 * MB, 30);
+        pc.file("Temp/b.zip", 4 * MB, 30);
+        pc.point_at("Temp/b.zip");
+        let found = pc.scan(Area::Temp).rule("win.temp.personal");
+        assert!(found.guard.no_installer && found.guard.unreferenced);
+        assert_eq!(found.bytes, 2 * MB);
+        pc.host.installer_busy = Some(true);
+        assert_eq!(pc.scan(Area::Temp).rule("win.temp.personal").group, Group::Hold);
+    }
+
+    #[test]
+    fn a_list_that_was_cut_short_says_so() {
+        let pc = Pc::new();
+        for index in 0..=MOST_TARGETS {
+            pc.file(&format!("Temp/{index}.tmp"), 4096, 30);
+            pc.file(&format!("Temp/{index}.zip"), 4096, 30);
+        }
+        let found = pc.scan(Area::Temp);
+        for (rule, group) in [("win.temp.file", Group::Junk), ("win.temp.personal", Group::Review)] {
+            let cut = found.rule(rule);
+            assert_eq!((cut.group, cut.targets.len()), (group, MOST_TARGETS));
+            let says = |text: &str| cut.evidence.iter().any(|evidence| evidence.text.vi.contains(text));
+            assert!(says("quét lại"), "{rule}");
+            assert!(!says("chừa ra"), "{rule}");
+        }
     }
 }

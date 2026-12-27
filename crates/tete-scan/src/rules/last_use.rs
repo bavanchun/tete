@@ -118,7 +118,12 @@ fn report_games(scan: &Scan, steam: &Path, home: SystemTime) {
         // down another one since.
         let works = game.played.is_some() || latest_play.is_some_and(|play| play > tracked_since);
         let last = game.played.unwrap_or(tracked_since);
-        if long_ago(scan, tracked_since) && long_ago(scan, last) && works && opened_by_hand(&game.name) {
+        if long_ago(scan, tracked_since)
+            && long_ago(scan, last)
+            && works
+            && opened_by_hand(&game.name)
+            && is_quiet(scan, &game.folder)
+        {
             report_game(scan, game, last);
         }
     }
@@ -146,9 +151,14 @@ fn libraries(steam: &Path) -> Vec<PathBuf> {
 /// one of the lists cannot be read.
 fn last_played(scan: &Scan, steam: &Path) -> Option<HashMap<String, SystemTime>> {
     let mut latest: HashMap<String, SystemTime> = HashMap::new();
-    for account in walk::folders(scan, &steam.join("userdata")) {
-        let path = account.join("config").join("localconfig.vdf");
-        if !path.exists() {
+    let accounts = steam.join("userdata");
+    if walk::is_missing(&accounts) {
+        return Some(latest);
+    }
+    let reading = walk::read(scan, &accounts).filter(|reading| reading.whole)?;
+    for account in reading.entries.iter().filter(|entry| entry.is_folder()) {
+        let path = accounts.join(&account.name).join("config").join("localconfig.vdf");
+        if walk::is_missing(&path) {
             continue;
         }
         let list = Block::read(&path)?;
@@ -254,13 +264,17 @@ fn report_apps(scan: &Scan, home: SystemTime) {
         let last = last_launch(launches, folder);
         if since.is_some_and(|at| long_ago(scan, at))
             && last.is_some_and(|at| long_ago(scan, at))
-            && scan.quiet(folder) == Some(true)
+            && is_quiet(scan, folder)
             && !has_fresh_data(scan, app)
             && let Some(last) = last
         {
             report_app(scan, app, folder, last);
         }
     }
+}
+
+fn is_quiet(scan: &Scan, folder: &Path) -> bool {
+    scan.quiet(folder, walk::files(scan, folder).as_deref()) == Some(true)
 }
 
 /// Is this the folder of one app, and not a place that holds many?
@@ -272,6 +286,8 @@ fn own_folder(scan: &Scan, folder: &Path) -> bool {
         .chain(&folders.system)
         .chain(&folders.home)
         .chain(&folders.local_data)
+        .chain(&folders.roaming_data)
+        .chain(&folders.program_data)
         .any(|shared| within(shared, folder));
     let system = folders.system.as_deref().is_some_and(|system| within(folder, system));
     let game = folder.iter().any(|part| part.eq_ignore_ascii_case("steamapps"));
@@ -442,5 +458,41 @@ mod tests {
         let mut pc = app(190);
         pc.host.launches.as_mut().unwrap().pop();
         assert!(pc.scan(Area::LastUse).none(APP));
+    }
+
+    #[test]
+    fn an_account_that_cannot_be_read_silences_the_rule() {
+        let pc = Pc::new();
+        manifest(&pc, 7, "Trò cũ", stamp(&pc, 200));
+        played_by_an_account(&pc, 9, stamp(&pc, 200));
+        assert_eq!(pc.scan(Area::LastUse).rule(GAME).group, Group::Unused);
+        let locked = pc.lock("Programs/Steam/userdata");
+        assert!(pc.scan(Area::LastUse).none(GAME));
+        drop(locked);
+        pc.link("Programs/Steam/userdata/2/config/localconfig.vdf", "gone");
+        assert!(pc.scan(Area::LastUse).none(GAME));
+    }
+
+    #[test]
+    fn a_running_game_is_in_use() {
+        let mut pc = Pc::new();
+        manifest(&pc, 7, "Trò cũ", stamp(&pc, 200));
+        pc.file("Programs/Steam/steamapps/common/7/game.exe", 1, 300);
+        pc.run_somewhere("other.exe");
+        assert_eq!(pc.scan(Area::LastUse).rule(GAME).group, Group::Unused);
+        pc.run("Programs/Steam/steamapps/common/7/game.exe");
+        assert!(pc.scan(Area::LastUse).none(GAME));
+    }
+
+    #[test]
+    fn a_folder_that_many_apps_share_is_not_an_app() {
+        for shared in ["Roaming", "ProgramData"] {
+            let mut pc = app(190);
+            pc.file(&format!("{shared}/Kho/kho.exe"), 5 * MB, 390);
+            pc.install("Kho", "1", Some(shared));
+            pc.launched(&format!("{shared}/Kho/kho.exe"), 190);
+            let found = pc.scan(Area::LastUse).rule(APP);
+            assert_eq!(found.id, "win.unused.app:Trình vẽ", "{shared}");
+        }
     }
 }

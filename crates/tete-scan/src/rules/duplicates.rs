@@ -1,7 +1,6 @@
 //! Large files of the user that exist more than once.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::hash::Hash;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -116,7 +115,7 @@ fn find<'a>(scan: &'a Scan, budget: &Budget) -> Vec<Vec<&'a UserFile>> {
     );
     same_size.sort_by_key(|group| std::cmp::Reverse(group[0].entry.bytes));
 
-    let same_ends = refine(scan, same_size, &|file| ends(file));
+    let same_ends = refine(scan, same_size, &|file| ends(scan, file));
     let separate = same_ends
         .into_iter()
         .map(|group| without_hard_links(scan, group))
@@ -161,8 +160,8 @@ fn without_hard_links<'a>(scan: &Scan, group: Vec<&'a UserFile>) -> Vec<&'a User
         .collect()
 }
 
-fn ends(file: &UserFile) -> Option<Sum> {
-    let mut open = File::open(&file.path).ok()?;
+fn ends(scan: &Scan, file: &UserFile) -> Option<Sum> {
+    let mut open = scan.open(&file.path)?;
     let mut hash = Sha256::new();
     let mut part = Vec::new();
     open.by_ref().take(END).read_to_end(&mut part).ok()?;
@@ -178,7 +177,7 @@ fn contents(scan: &Scan, file: &UserFile, budget: &Budget) -> Option<Sum> {
     if !budget.take(file.entry.bytes) {
         return None;
     }
-    let mut open = File::open(&file.path).ok()?;
+    let mut open = scan.open(&file.path)?;
     let mut hash = Sha256::new();
     let mut chunk = vec![0; CHUNK];
     loop {
@@ -316,5 +315,15 @@ mod tests {
         assert!(!budget.take(6));
         assert!(budget.cut());
         assert!(!Budget::new(Duration::ZERO, 10).take(1));
+    }
+
+    #[test]
+    fn a_copy_in_the_cloud_is_not_opened() {
+        let mut pc = Pc::new();
+        pc.data("home/Documents/a.mp4", &bytes(1, 9 * MB), 5);
+        pc.data("home/Downloads/a.mp4", &bytes(1, 9 * MB), 5);
+        assert_eq!(pc.scan(Area::Duplicates).rule(RULE).targets.len(), 1);
+        pc.keep_in_the_cloud("home/Documents/a.mp4");
+        assert!(pc.scan(Area::Duplicates).none(RULE));
     }
 }

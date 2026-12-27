@@ -35,7 +35,8 @@ pub fn installed<'a>(scan: &'a Scan) -> Vec<&'a UserFile> {
         .filter(|file| file.has_extension(&["exe", "msi"]) && within(&file.path, downloads))
         .collect();
     let covered = pool::each(scan.stop, &files, &|file: &&UserFile| {
-        product::of_file(&file.path).is_some_and(|product| versions::covered_by(&product, apps).is_some())
+        product::of_file(scan, &file.path)
+            .is_some_and(|product| versions::covered_by(&product, apps).is_some())
     });
     files
         .into_iter()
@@ -134,6 +135,13 @@ mod tests {
     fn without_the_list_of_apps_nothing_is_said() {
         let mut pc = downloaded("2.5", 15);
         pc.host.installed = None;
+        assert!(pc.scan(Area::Downloads).none("win.installer.download"));
+    }
+
+    #[test]
+    fn an_installer_in_the_cloud_is_not_opened() {
+        let mut pc = downloaded("2.4.9", 15);
+        pc.keep_in_the_cloud("home/Downloads/Bộ cài/trinh-ve.exe");
         assert!(pc.scan(Area::Downloads).none("win.installer.download"));
     }
 }

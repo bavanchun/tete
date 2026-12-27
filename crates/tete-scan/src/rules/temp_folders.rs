@@ -161,7 +161,7 @@ fn is_autodesk_bootstrap(item: &Item) -> bool {
         .name
         .strip_prefix("7z")
         .is_some_and(|rest| rest.len() == 8 && rest.chars().all(|c| c.is_ascii_hexdigit()));
-    hex && item.path.join("ODIS").is_dir() && item.path.join("Setup.exe").is_file()
+    hex && walk::is_folder(&item.path.join("ODIS")) && walk::is_file(&item.path.join("Setup.exe"))
 }
 
 /// Its only task is to install the installer service, so that service being
@@ -368,6 +368,7 @@ mod tests {
 
     use super::is_scrap;
     use crate::testing::{MB, Pc};
+    use crate::words;
 
     const SOURCE: &str = "Temp/{01234567-89AB-CDEF-0123-456789ABCDEF}";
 
@@ -510,5 +511,35 @@ mod tests {
         pc.file("Temp/work/.git/objects/pack", 9 * MB, 90);
         let found = pc.scan(Area::Temp);
         assert!(!found.rule("win.temp.folder").selectable());
+    }
+
+    #[test]
+    fn a_program_whose_place_is_unknown_keeps_a_folder_with_its_name() {
+        let mut pc = Pc::new();
+        pc.file("Temp/nsw6F50.tmp/bin/Tool.exe", 2 * MB, 30);
+        pc.run_somewhere("other.exe");
+        assert_eq!(pc.scan(Area::Temp).rule("win.temp.scraps").group, Group::Junk);
+        pc.run_somewhere("tool.exe");
+        assert!(pc.scan(Area::Temp).none("win.temp.scraps"));
+    }
+
+    #[test]
+    fn what_was_left_out_is_named_for_what_it_is() {
+        let pc = Pc::new();
+        pc.file("Temp/nsw6F50.tmp/tool.dll", 2 * MB, 30);
+        pc.file("Temp/nsw6F51.tmp/.git/x", 2 * MB, 30);
+        let scraps = pc.scan(Area::Temp).rule("win.temp.scraps");
+        assert_eq!((scraps.group, scraps.bytes), (Group::Junk, 2 * MB));
+        let left_out = words::protected_left_out();
+        assert!(scraps.evidence.iter().any(|evidence| evidence.text == left_out));
+
+        let pc = Pc::new();
+        pc.file("Temp/nsw6F50.tmp/tool.dll", 2 * MB, 30);
+        pc.file("Temp/nsw6F51.tmp/hidden/x.dll", 2 * MB, 30);
+        pc.file("Temp/nsw6F51.tmp/y.dll", 2 * MB, 30);
+        let _locked = pc.lock("Temp/nsw6F51.tmp/hidden");
+        let scraps = pc.scan(Area::Temp).rule("win.temp.scraps");
+        assert_eq!((scraps.group, scraps.bytes), (Group::Review, 2 * MB));
+        assert!(!scraps.evidence.iter().any(|evidence| evidence.text == left_out));
     }
 }

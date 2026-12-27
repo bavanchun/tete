@@ -84,14 +84,17 @@ fn old_name(note: &Path) -> Option<String> {
     const MOST_BYTES: u64 = 128 * 1024;
     let mut bytes = Vec::new();
     File::open(note).ok()?.take(MOST_BYTES).read_to_end(&mut bytes).ok()?;
-    // Since version 2 the length of the path comes before the path.
-    let start = match bytes.first()? {
-        1 => FIXED,
-        2 => FIXED + 4,
+    let name = match u64::from_le_bytes(*bytes.first_chunk()?) {
+        1 => bytes.get(FIXED..)?,
+        // Since version 2 the length of the path comes before the path.
+        2 => {
+            let rest = bytes.get(FIXED..)?;
+            let units = u32::from_le_bytes(*rest.first_chunk()?) as usize;
+            rest.get(4..)?.get(..units.checked_mul(2)?)?
+        }
         _ => return None,
     };
-    let units: Vec<u16> = bytes
-        .get(start..)?
+    let units: Vec<u16> = name
         .as_chunks()
         .0
         .iter()
@@ -142,5 +145,18 @@ mod tests {
         pc.data("n/$IABC123.mp4", &note(r"D:\Bài giảng\Tuần 4.mp4"), 3);
         let name = super::old_name(&pc.path("n/$IABC123.mp4"));
         assert_eq!(name.as_deref(), Some("Tuần 4.mp4"));
+    }
+
+    #[test]
+    fn a_damaged_note_gives_no_name() {
+        let good = note(r"D:\Tuần 4.mp4");
+        let mut other_version = good.clone();
+        other_version[4] = 1;
+        let cut = good[..good.len() - 6].to_vec();
+        let pc = Pc::new();
+        for (index, bytes) in [other_version, cut, good[..26].to_vec(), Vec::new()].iter().enumerate() {
+            pc.data(&format!("n/{index}"), bytes, 3);
+            assert_eq!(super::old_name(&pc.path(&format!("n/{index}"))), None, "{index}");
+        }
     }
 }

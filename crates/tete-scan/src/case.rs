@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use tete_core::{Action, Area, Companion, Evidence, Finding, Group, Guard, Part, Phrase};
 
-use crate::context::Scan;
+use crate::context::{Refusal, Scan};
 use crate::walk::{Tree, largest};
 use crate::words;
 
@@ -66,6 +66,8 @@ pub struct Case {
     guard: Guard,
     action: Action,
     reveal: Option<PathBuf>,
+    /// There is more of the same than was handed over.
+    cut_short: bool,
 }
 
 impl Case {
@@ -83,6 +85,7 @@ impl Case {
             guard: Guard::default(),
             action: Action::Recycle,
             reveal: None,
+            cut_short: false,
         }
     }
 
@@ -147,6 +150,12 @@ impl Case {
         self
     }
 
+    /// For rules that hand over only the largest of many.
+    pub fn cut_short(mut self, cut: bool) -> Self {
+        self.cut_short |= cut;
+        self
+    }
+
     /// Reports the case if there is enough to report.
     pub fn close(self, scan: &Scan, items: Vec<Item>) {
         if let Some(finding) = self.finding(scan, items) {
@@ -175,34 +184,45 @@ impl Case {
         let mut targets = Vec::new();
         if group.removable() && self.action == Action::Recycle {
             items.sort_by_key(|item| std::cmp::Reverse(item.tree.bytes));
-            let mut kept = Vec::new();
-            for item in items.drain(..) {
+            let mut offered = Vec::new();
+            let mut refused = Vec::new();
+            let mut reasons = Vec::new();
+            for item in items {
                 if targets.len() == MOST_TARGETS {
+                    self.cut_short = true;
                     break;
                 }
-                let mut target = scan.target(&item.root, &item.path, &item.tree);
-                if let Some(target) = &mut target {
-                    target.companion = item.companion.clone();
-                }
-                if let Some(target) = target {
-                    targets.push(target);
-                    kept.push(item);
-                } else if group == Group::Review {
-                    kept.push(item);
+                match scan.target(&item.root, &item.path, &item.tree) {
+                    Ok(mut target) => {
+                        target.companion = item.companion.clone();
+                        targets.push(target);
+                        offered.push(item);
+                    }
+                    Err(reason) => {
+                        if !reasons.contains(&reason) {
+                            reasons.push(reason);
+                        }
+                        refused.push(item);
+                    }
                 }
             }
-            items = kept;
-            if targets.is_empty() && !items.is_empty() {
+            let nothing_to_offer = targets.is_empty() && group == Group::Review;
+            // Neither what stays nor what is still to come says anything
+            // against the rest, so both count as support.
+            if nothing_to_offer {
                 self.action = Action::Report;
-                self.evidence.push(Evidence::no(words::protected_inside()));
-            } else if targets.len() < items.len() {
-                // The numbers have to say what would really be moved.
-                items.retain(|item| targets.iter().any(|target| target.path == item.path));
-                self.evidence.push(Evidence::no(words::protected_left_out()));
+                self.evidence.extend(reasons.into_iter().map(|reason| Evidence::no(why_nothing(reason))));
+            } else {
+                self.evidence.extend(reasons.into_iter().map(|reason| Evidence::yes(what_stays(reason))));
+                if self.cut_short {
+                    self.evidence.push(Evidence::yes(words::only_the_largest()));
+                }
             }
+            // The numbers have to say what would really be moved.
+            items = if nothing_to_offer { refused } else { offered };
         }
 
-        let bytes: u64 = items.iter().map(|item| item.tree.bytes).sum();
+        let bytes = items.iter().fold(0_u64, |sum, item| sum.saturating_add(item.tree.bytes));
         if bytes < WORTH_SHOWING {
             return None;
         }
@@ -230,6 +250,22 @@ impl Case {
             action: self.action,
             reveal: self.reveal,
         })
+    }
+}
+
+fn why_nothing(reason: Refusal) -> Phrase {
+    match reason {
+        Refusal::Protected => words::protected_inside(),
+        Refusal::Detour => words::detour_inside(),
+        Refusal::Unknown => words::unknown_inside(),
+    }
+}
+
+fn what_stays(reason: Refusal) -> Phrase {
+    match reason {
+        Refusal::Protected => words::protected_left_out(),
+        Refusal::Detour => words::detour_left_out(),
+        Refusal::Unknown => words::unknown_left_out(),
     }
 }
 

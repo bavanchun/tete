@@ -126,7 +126,7 @@ fn firefox_caches(scan: &Scan, profiles: &Path) -> Vec<PathBuf> {
     walk::folders(scan, profiles)
         .iter()
         .flat_map(|profile| ["cache2", "startupCache"].map(|name| profile.join(name)))
-        .filter(|cache| cache.is_dir())
+        .filter(|cache| walk::is_folder(cache))
         .collect()
 }
 
@@ -138,7 +138,7 @@ pub fn chromium_caches(scan: &Scan, home: &Path) -> Vec<PathBuf> {
     let partitions: Vec<PathBuf> = places
         .iter()
         .map(|place| place.join("Partitions"))
-        .filter(|folder| folder.is_dir())
+        .filter(|folder| walk::is_folder(folder))
         .flat_map(|folder| walk::folders(scan, &folder))
         .collect();
     places.extend(partitions);
@@ -151,16 +151,16 @@ pub fn chromium_caches(scan: &Scan, home: &Path) -> Vec<PathBuf> {
 
 fn is_profile(folder: &Path) -> bool {
     let name = words::file_name(folder);
-    name == "Default" || name.starts_with("Profile ") || folder.join("Preferences").is_file()
+    name == "Default" || name.starts_with("Profile ") || walk::is_file(&folder.join("Preferences"))
 }
 
 /// Has it both the name and the contents of a Chromium cache? An app may keep
 /// something else entirely in a folder called `Cache`.
 fn is_chromium_cache(scan: &Scan, folder: &Path) -> bool {
-    let has_blocks = || folder.join("index").is_file() || folder.join("data_0").is_file();
+    let has_blocks = || ["index", "data_0"].iter().any(|name| walk::is_file(&folder.join(name)));
     match words::file_name(folder).as_str() {
-        "Cache" => folder.join("Cache_Data").is_dir() || has_blocks(),
-        "Code Cache" => folder.join("js").is_dir() || folder.join("wasm").is_dir(),
+        "Cache" => walk::is_folder(&folder.join("Cache_Data")) || has_blocks(),
+        "Code Cache" => ["js", "wasm"].iter().any(|name| walk::is_folder(&folder.join(name))),
         "GPUCache" | "ShaderCache" | "GrShaderCache" | "GraphiteDawnCache" | "DawnCache"
         | "DawnGraphiteCache" | "DawnWebGPUCache" => has_blocks(),
         // VS Code and others: compiled code, one folder per version.
@@ -252,5 +252,16 @@ mod tests {
         let cache = pc.scan(Area::Browsers).rule(RULE);
         assert_eq!(cache.bytes, 4 * MB);
         assert!(cache.targets[0].path.ends_with("cache2"));
+    }
+
+    #[test]
+    fn partitions_that_lead_elsewhere_are_not_entered() {
+        let pc = Pc::new();
+        pc.file("elsewhere/one/GPUCache/data_0", 9 * MB, 0);
+        pc.file("Roaming/discord/GPUCache/data_0", 2 * MB, 0);
+        pc.link("Roaming/discord/Partitions", "elsewhere");
+        let cache = pc.scan(Area::Browsers).rule(RULE);
+        assert_eq!(cache.bytes, 2 * MB);
+        assert_eq!(cache.targets.len(), 1);
     }
 }

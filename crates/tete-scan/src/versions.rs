@@ -10,31 +10,63 @@ use crate::product::Product;
 const FILLER: [&str; 9] =
     ["setup", "installer", "install", "version", "bit", "win", "windows10", "edition", "user"];
 
-/// Compares `1.4.322` and `1.10` number by number. `None` if one of them has
-/// no number to start with.
-pub fn compare(a: &str, b: &str) -> Option<Ordering> {
-    let (a, b) = (numbers(a), numbers(b));
-    if a.is_empty() || b.is_empty() {
-        return None;
-    }
-    let length = a.len().max(b.len());
-    let at = |list: &[u64], index: usize| list.get(index).copied().unwrap_or(0);
-    (0..length)
-        .map(|index| at(&a, index).cmp(&at(&b, index)))
-        .find(|order| order.is_ne())
-        .or(Some(Ordering::Equal))
+/// Words that mark a version as not finished yet.
+const TRIALS: [&str; 10] =
+    ["alpha", "beta", "rc", "pre", "preview", "dev", "nightly", "canary", "insider", "snapshot"];
+
+/// `2.1-beta.1`: the numbers it starts with, and what follows them.
+struct Version<'a> {
+    numbers: Vec<u64>,
+    rest: &'a str,
 }
 
-fn numbers(version: &str) -> Vec<u64> {
-    version
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .split('.')
-        .map_while(|part| {
-            let digits = part.trim().split(|c: char| !c.is_ascii_digit()).next()?;
-            digits.parse().ok()
-        })
-        .collect()
+impl<'a> Version<'a> {
+    fn of(text: &'a str) -> Self {
+        let mut rest = text.trim().trim_start_matches(['v', 'V']);
+        let mut numbers = Vec::new();
+        loop {
+            let part = rest.trim_start();
+            let end = part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len());
+            let (digits, after) = part.split_at(end);
+            let Ok(number) = digits.parse() else { break };
+            numbers.push(number);
+            rest = after;
+            match after.trim_start().strip_prefix('.') {
+                Some(next) => rest = next,
+                None => break,
+            }
+        }
+        Self { numbers, rest }
+    }
+
+    /// Does it come before the finished version with the same numbers? A dash
+    /// and a word say so (`-beta`), as do `rc1` and `b3`.
+    fn is_trial(&self) -> bool {
+        let rest = self.rest.to_lowercase();
+        let tail = rest.trim_start_matches(|c: char| c == '-' || c == '_' || c.is_whitespace());
+        let end = tail.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(tail.len());
+        let (word, after) = tail.split_at(end);
+        let short = ["a", "b"].contains(&word) && after.starts_with(|c: char| c.is_ascii_digit());
+        TRIALS.contains(&word) || short || (rest.starts_with('-') && !word.is_empty())
+    }
+}
+
+/// Compares `1.4.322` and `1.10` number by number. `None` if one of them has
+/// no number to start with, or if both are different trials of one version.
+pub fn compare(a: &str, b: &str) -> Option<Ordering> {
+    let (a, b) = (Version::of(a), Version::of(b));
+    if a.numbers.is_empty() || b.numbers.is_empty() {
+        return None;
+    }
+    let length = a.numbers.len().max(b.numbers.len());
+    let at = |list: &[u64], index: usize| list.get(index).copied().unwrap_or(0);
+    let order = (0..length)
+        .map(|index| at(&a.numbers, index).cmp(&at(&b.numbers, index)))
+        .find(|order| order.is_ne());
+    order.or_else(|| match (a.is_trial(), b.is_trial()) {
+        (true, true) => a.rest.eq_ignore_ascii_case(b.rest).then_some(Ordering::Equal),
+        (a, b) => Some(b.cmp(&a)),
+    })
 }
 
 /// The words of a product name without versions, architectures and filler.
@@ -99,7 +131,7 @@ mod tests {
     fn versions_compare_as_numbers() {
         assert_eq!(compare("1.10", "1.9.5"), Some(Ordering::Greater));
         assert_eq!(compare("8.0.34", "8.0.34.0"), Some(Ordering::Equal));
-        assert_eq!(compare("v2.1-beta", "2.1"), Some(Ordering::Equal));
+        assert_eq!(compare("v2.1-beta", "2.1"), Some(Ordering::Less));
         assert_eq!(compare("", "1"), None);
         assert_eq!(compare("unknown", "1"), None);
     }
@@ -119,5 +151,29 @@ mod tests {
         let mut hidden = app("Trình vẽ", "9");
         hidden.hidden = true;
         assert!(covered_by(&product("Trình vẽ", "1"), &[hidden]).is_none());
+    }
+
+    #[test]
+    fn a_trial_version_comes_before_the_finished_one() {
+        for trial in
+            ["2.1-beta.1", "2.1-beta", "2.1.0-rc.2", "2.1rc1", "2.1b3", "2.1 Beta 2", "2.1.preview.4"]
+        {
+            assert_eq!(compare(trial, "2.1"), Some(Ordering::Less), "{trial}");
+            assert_eq!(compare("2.1", trial), Some(Ordering::Greater), "{trial}");
+            assert_eq!(compare(trial, "2.0.9"), Some(Ordering::Greater), "{trial}");
+            assert_eq!(compare(trial, trial), Some(Ordering::Equal), "{trial}");
+        }
+        assert_eq!(compare("2.1-beta.2", "2.1-beta.10"), None);
+        for finished in ["2.1 (x64)", "2.1.0 (WinBuild.160101.0800)", "2.1.windows.1", "2.1+77"] {
+            assert_eq!(compare(finished, "2.1"), Some(Ordering::Equal), "{finished}");
+        }
+    }
+
+    #[test]
+    fn a_trial_version_does_not_cover_the_finished_installer() {
+        let installed = [app("Trình vẽ", "2.1-beta.1")];
+        assert!(covered_by(&product("Trình vẽ", "2.1"), &installed).is_none());
+        assert!(covered_by(&product("Trình vẽ", "2.1.1"), &installed).is_none());
+        assert!(covered_by(&product("Trình vẽ", "2.0"), &installed).is_some());
     }
 }

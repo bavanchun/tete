@@ -1,5 +1,6 @@
 //! What a rule can see and ask during one scan.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -15,6 +16,17 @@ use crate::references::{References, within};
 use crate::rules::user_files::{self, UserFile};
 use crate::walk::Tree;
 use crate::{Event, Summary};
+
+/// Why something that a rule found is not offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// It is, holds or lies in something that is never touched.
+    Protected,
+    /// A link is on the way or inside, or it lives in the cloud.
+    Detour,
+    /// Not everything about it could be found out.
+    Unknown,
+}
 
 pub struct Scan<'a> {
     pub now: SystemTime,
@@ -97,7 +109,7 @@ impl<'a> Scan<'a> {
         self.answers.launches.wait(self.stop)?.as_deref()
     }
 
-    fn processes(&self) -> Option<&[Process]> {
+    pub fn processes(&self) -> Option<&[Process]> {
         self.answers.processes.wait(self.stop)?.as_deref()
     }
 
@@ -111,15 +123,26 @@ impl<'a> Scan<'a> {
         Some(!processes.iter().any(|process| programs.contains(&process.name.as_str())))
     }
 
-    /// Does no program run from inside this folder?
-    pub fn quiet(&self, folder: &Path) -> Option<bool> {
-        let processes = self.processes()?;
-        Some(
-            !processes
-                .iter()
-                .filter_map(|process| process.path.as_deref())
-                .any(|program| within(program, folder)),
-        )
+    /// Does no program run from inside this folder? `files` is everything in
+    /// it, or `None` if that is not known. If the system does not tell where a
+    /// program was started, its name has to do.
+    pub fn quiet(&self, folder: &Path, files: Option<&[PathBuf]>) -> Option<bool> {
+        let mut placeless = Vec::new();
+        for process in self.processes()? {
+            match &process.path {
+                Some(program) if within(program, folder) => return Some(false),
+                Some(_) => {}
+                None => placeless.push(process.name.as_str()),
+            }
+        }
+        if placeless.is_empty() {
+            return Some(true);
+        }
+        let runs = |file: &PathBuf| {
+            file.file_name()
+                .is_some_and(|name| placeless.contains(&name.to_string_lossy().to_lowercase().as_str()))
+        };
+        Some(!files?.iter().any(runs))
     }
 
     pub fn installers_idle(&self) -> Option<bool> {
@@ -144,28 +167,44 @@ impl<'a> Scan<'a> {
         self.host.identity(path)
     }
 
+    /// Opens a file to read it. Refuses links, and files in the cloud, which
+    /// this would download. A folder listing may hide that they are.
+    pub fn open(&self, file: &Path) -> Option<File> {
+        if self.host.detour(file)? { None } else { File::open(file).ok() }
+    }
+
     /// Walks through the user's own folders the first time it is asked.
     pub fn user_files(&self) -> &[UserFile] {
         self.user_files.get_or_init(|| user_files::list(self))
     }
 
-    /// The only place where a `Target` is made. `None` means it must stay:
-    /// it is protected, holds something protected, is reached through a link,
-    /// or could not be identified.
-    pub fn target(&self, root: &Path, path: &Path, tree: &Tree) -> Option<Target> {
-        let protected = self.protected.as_ref()?;
+    /// The only place where a `Target` is made. What is refused must stay.
+    pub fn target(&self, root: &Path, path: &Path, tree: &Tree) -> Result<Target, Refusal> {
+        let protected = self.protected.as_ref().ok_or(Refusal::Unknown)?;
         let inside = within(path, root) && !within(root, path);
-        let detour = self.host.detour(root)? || self.host.detour(path)?;
-        if !inside || detour || tree.protected || tree.cloud > 0 || !tree.whole() || protected.forbids(path) {
-            return None;
+        if !inside || tree.protected || protected.forbids(path) {
+            return Err(Refusal::Protected);
         }
-        Some(Target {
+        if tree.links > 0 || tree.cloud > 0 {
+            return Err(Refusal::Detour);
+        }
+        if !tree.whole() {
+            return Err(Refusal::Unknown);
+        }
+        // Every folder up to the drive, because a link anywhere above leads
+        // elsewhere as well.
+        for place in path.ancestors() {
+            if self.host.detour(place).ok_or(Refusal::Unknown)? {
+                return Err(Refusal::Detour);
+            }
+        }
+        Ok(Target {
             path: path.to_owned(),
             root: root.to_owned(),
-            identity: self.host.identity(path)?,
+            identity: self.host.identity(path).ok_or(Refusal::Unknown)?,
             bytes: tree.bytes,
             files: tree.files,
-            newest: tree.newest()?,
+            newest: tree.newest().ok_or(Refusal::Unknown)?,
             entries: tree.entries.clone(),
             companion: None,
         })
@@ -185,7 +224,7 @@ mod tests {
         let scan = Scan::new(&pc.host, pc.now, &stop, &|_| {}, &answers);
         let (root, path) = (pc.path(root), pc.path(path));
         let trees = measure(&scan, std::slice::from_ref(&path));
-        scan.target(&root, &path, &trees[0]).is_some()
+        scan.target(&root, &path, &trees[0]).is_ok()
     }
 
     #[test]
@@ -221,6 +260,28 @@ mod tests {
         pc.file("elsewhere/Cache/a", 1, 9);
         pc.link("Local/Vendor", "elsewhere");
         assert!(allowed(&pc, "elsewhere", "elsewhere/Cache"));
+        assert!(!allowed(&pc, "Local/Vendor", "Local/Vendor/Cache"));
+    }
+
+    #[test]
+    fn a_link_anywhere_above_is_a_link_on_the_way() {
+        let pc = Pc::new();
+        pc.file("elsewhere/App/Cache/a", 1, 9);
+        pc.file("elsewhere/App/Deep/Cache/a", 1, 9);
+        pc.link("Local/Vendor", "elsewhere");
+        pc.link("Local/Other/Partitions", "elsewhere/App");
+        assert!(allowed(&pc, "elsewhere/App", "elsewhere/App/Cache"));
+        assert!(!allowed(&pc, "Local/Vendor/App", "Local/Vendor/App/Cache"));
+        assert!(!allowed(&pc, "Local/Other", "Local/Other/Partitions/Deep/Cache"));
+    }
+
+    #[test]
+    fn a_folder_with_a_link_inside_is_no_target() {
+        let pc = Pc::new();
+        pc.file("elsewhere/a", 1, 9);
+        pc.file("Local/Vendor/Cache/a", 1, 9);
+        assert!(allowed(&pc, "Local/Vendor", "Local/Vendor/Cache"));
+        pc.link("Local/Vendor/Cache/way", "elsewhere");
         assert!(!allowed(&pc, "Local/Vendor", "Local/Vendor/Cache"));
     }
 }

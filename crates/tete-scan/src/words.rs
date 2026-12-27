@@ -50,6 +50,32 @@ pub fn protected_left_out() -> Phrase {
     Phrase::new("Đã chừa ra phần Tê Tê không được đụng", "Parts Tê Tê must not touch are left out")
 }
 
+pub fn detour_inside() -> Phrase {
+    Phrase::new("Có lối dẫn sang chỗ khác hoặc file trên mây", "A link or a cloud file is involved")
+}
+
+pub fn detour_left_out() -> Phrase {
+    Phrase::new(
+        "Đã chừa ra phần dẫn sang chỗ khác hoặc nằm trên mây",
+        "Parts with links or cloud files are left out",
+    )
+}
+
+pub fn unknown_inside() -> Phrase {
+    Phrase::new("Không kiểm tra được hết nên để yên", "Not all of it could be checked, so it stays")
+}
+
+pub fn unknown_left_out() -> Phrase {
+    Phrase::new("Đã chừa ra phần không kiểm tra được", "Parts that could not be checked are left out")
+}
+
+pub fn only_the_largest() -> Phrase {
+    Phrase::new(
+        "Mới gồm các mục lớn nhất, dọn xong thì quét lại",
+        "Only the largest ones, scan again for the rest",
+    )
+}
+
 pub fn nothing_changes() -> Phrase {
     Phrase::new("Không có gì thay đổi khi bạn dùng máy.", "Nothing changes in everyday use.")
 }

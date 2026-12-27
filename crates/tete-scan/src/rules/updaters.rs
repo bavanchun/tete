@@ -30,7 +30,7 @@ pub fn run(scan: &Scan) {
 }
 
 fn report(scan: &Scan, local: &Path, item: Item) {
-    let Some(package) = product::of_file(&item.path.join("installer.exe")) else {
+    let Some(package) = product::of_file(scan, &item.path.join("installer.exe")) else {
         return;
     };
     let installed = scan.installed().map(|installed| versions::covered_by(&package, installed).is_some());

@@ -45,7 +45,7 @@ pub fn run(scan: &Scan) {
 }
 
 fn packages(scan: &Scan, root: &Path, status: &Path) -> Vec<Package> {
-    let queue = queue(scan, status);
+    let queue = Queue::read(scan, status);
     let driver = installed_driver(scan);
     let mut packages = Vec::new();
     for component in walk::folders(scan, root) {
@@ -64,7 +64,7 @@ fn packages(scan: &Scan, root: &Path, status: &Path) -> Vec<Package> {
                 .zip(driver.as_deref())
                 .and_then(|(package, driver)| versions::compare(driver, package))
                 .map(Ordering::is_ge);
-            let queued = queue.as_deref().map(|queue| queue.contains(&id.to_lowercase()));
+            let queued = queue.as_ref().and_then(|queue| queue.holds(&name, &id));
             let label = match &version {
                 Some(version) => format!("{name}, driver {version}"),
                 None => name.clone(),
@@ -87,24 +87,45 @@ fn ids(scan: &Scan, folder: &Path) -> Vec<PathBuf> {
     })
 }
 
-/// Everything the app writes down about work it has not forgotten yet. `None`
-/// if any of it could not be read.
-fn queue(scan: &Scan, status: &Path) -> Option<String> {
-    let components = walk::read(scan, status)?;
-    if !components.whole {
-        return None;
-    }
-    let mut text = String::new();
-    for component in components.entries.iter().filter(|entry| entry.is_folder()) {
-        for list in ["download.json", "postprocessing.json"] {
-            match fs::read_to_string(status.join(&component.name).join(list)) {
-                Ok(list) => text.push_str(&list.to_lowercase()),
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(_) => return None,
+/// The work NVIDIA App has not forgotten yet.
+struct Queue {
+    text: String,
+    /// The components whose lists are there. For any other, a missing entry
+    /// means nothing.
+    components: Vec<String>,
+}
+
+impl Queue {
+    /// `None` if a list could not be read or is damaged.
+    fn read(scan: &Scan, status: &Path) -> Option<Self> {
+        let folders = walk::read(scan, status).filter(|reading| reading.whole)?;
+        let mut queue = Self { text: String::new(), components: Vec::new() };
+        for component in folders.entries.iter().filter(|entry| entry.is_folder()) {
+            for list in ["download.json", "postprocessing.json"] {
+                match fs::read_to_string(status.join(&component.name).join(list)) {
+                    Ok(list) if is_whole_list(&list) => {
+                        queue.text.push_str(&list.to_lowercase());
+                        queue.components.push(component.text().to_lowercase());
+                    }
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    _ => return None,
+                }
             }
         }
+        Some(queue)
     }
-    Some(text)
+
+    fn holds(&self, component: &str, id: &str) -> Option<bool> {
+        let listed = self.text.contains(&id.to_lowercase());
+        (listed || self.components.contains(&component.to_lowercase())).then_some(listed)
+    }
+}
+
+/// An empty list is `[]`. Anything that does not begin and end like a list is
+/// cut off or in a form that is not known here.
+fn is_whole_list(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}').trim();
+    text.len() > 1 && text.starts_with('[') && text.ends_with(']')
 }
 
 /// `621.47-notebook-….exe` in the download folder gives the version away.
@@ -277,5 +298,21 @@ mod tests {
         pc.run("Programs/NVIDIA Corporation/NVIDIA App/NVIDIA App.exe");
         let found = pc.scan(Area::Nvidia);
         assert_eq!(found.rule("win.nvidia.ota").group, Group::Hold);
+    }
+
+    #[test]
+    fn a_queue_that_is_missing_or_damaged_is_not_an_empty_one() {
+        let pc = driver("610.20", 8, "[]");
+        std::fs::remove_file(pc.path(&format!("{BASE}/status/grd/download.json"))).unwrap();
+        pc.data(&format!("{BASE}/status/grd/queue-v2.json"), b"[]", 0);
+        pc.data(&format!("{BASE}/status/nvapp/download.json"), b"[]", 0);
+        let found = pc.scan(Area::Nvidia);
+        assert!(found.none("win.nvidia.ota"));
+        assert_eq!(found.rule("win.nvidia.pending").group, Group::Review);
+
+        for damaged in ["", r#"[{"taskId":"01234"#] {
+            let found = driver("610.20", 8, damaged).scan(Area::Nvidia);
+            assert!(found.none("win.nvidia.ota"), "{damaged}");
+        }
     }
 }

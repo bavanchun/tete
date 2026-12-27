@@ -36,6 +36,8 @@ pub struct FakeHost {
     pub installer_busy: Option<bool>,
     pub knows_open_files: bool,
     open: Vec<PathBuf>,
+    /// Placeholders that look like plain files in a listing.
+    cloud: Vec<PathBuf>,
     /// The second name of a file, and the first.
     twins: Vec<(PathBuf, PathBuf)>,
 }
@@ -84,12 +86,14 @@ impl Host for FakeHost {
     fn detour(&self, path: &Path) -> Option<bool> {
         let entry =
             Entry::new(path.file_name().unwrap_or_default().to_owned(), &fs::symlink_metadata(path).ok()?);
-        Some(matches!(entry.kind, Kind::Link | Kind::Cloud))
+        let hidden = self.cloud.iter().any(|cloud| cloud == path);
+        Some(hidden || matches!(entry.kind, Kind::Link | Kind::Cloud))
     }
 }
 
 pub struct Pc {
-    base: TempDir,
+    _base: TempDir,
+    top: PathBuf,
     pub now: SystemTime,
     pub host: FakeHost,
 }
@@ -97,9 +101,14 @@ pub struct Pc {
 impl Pc {
     pub fn new() -> Self {
         let base = tempfile::tempdir().unwrap();
-        let at = |path: &str| Some(base.path().join(path));
+        // On macOS the usual place for temporary folders is reached through a link.
+        #[cfg(unix)]
+        let top = base.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let top = base.path().to_owned();
+        let at = |path: &str| Some(top.join(path));
         for folder in ["home", "Temp"] {
-            fs::create_dir(base.path().join(folder)).unwrap();
+            fs::create_dir(top.join(folder)).unwrap();
         }
         let host = FakeHost {
             folders: Folders {
@@ -116,7 +125,7 @@ impl Pc {
                 downloads: at("home/Downloads"),
                 synced: at("home/OneDrive").into_iter().collect(),
             },
-            drives: vec![drive(base.path(), true)],
+            drives: vec![drive(&top, true)],
             processes: Some(Vec::new()),
             installed: Some(Vec::new()),
             references: Some(Vec::new()),
@@ -124,13 +133,14 @@ impl Pc {
             installer_busy: Some(false),
             knows_open_files: true,
             open: Vec::new(),
+            cloud: Vec::new(),
             twins: Vec::new(),
         };
-        Self { now: SystemTime::now() + days(AHEAD), base, host }
+        Self { now: SystemTime::now() + days(AHEAD), top, host, _base: base }
     }
 
     pub fn path(&self, path: &str) -> PathBuf {
-        path.split('/').fold(self.base.path().to_owned(), |path, part| path.join(part))
+        path.split('/').fold(self.top.clone(), |path, part| path.join(part))
     }
 
     pub fn folder(&self, path: &str) {
@@ -181,6 +191,12 @@ impl Pc {
         self.host.processes.get_or_insert_default().push(process);
     }
 
+    /// A program of which the system tells the name but not the place.
+    pub fn run_somewhere(&mut self, name: &str) {
+        let process = Process { name: name.to_lowercase(), path: None };
+        self.host.processes.get_or_insert_default().push(process);
+    }
+
     pub fn launched(&mut self, program: &str, days_ago: i64) {
         let launch = Launch { path: self.path(program), at: self.now - days(days_ago.try_into().unwrap()) };
         self.host.launches.get_or_insert_default().push(launch);
@@ -189,6 +205,11 @@ impl Pc {
     /// Another program has this file open.
     pub fn hold(&mut self, path: &str) {
         self.host.open.push(self.path(path));
+    }
+
+    /// The contents of this file live in the cloud, and only the system knows.
+    pub fn keep_in_the_cloud(&mut self, path: &str) {
+        self.host.cloud.push(self.path(path));
     }
 
     /// Something in the system refers to this path.

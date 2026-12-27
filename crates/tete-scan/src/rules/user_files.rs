@@ -219,4 +219,12 @@ mod tests {
         pc.file("Other/Downloads/movie.bin", 9 * MB, 5);
         assert_eq!(listed(&pc), [pc.path("Other/Downloads/movie.bin")]);
     }
+
+    #[test]
+    fn two_names_for_one_folder_list_it_once() {
+        let mut pc = Pc::new();
+        pc.host.folders.desktop = pc.host.folders.downloads.clone();
+        pc.file("home/Downloads/movie.bin", 9 * MB, 5);
+        assert_eq!(listed(&pc), [pc.path("home/Downloads/movie.bin")]);
+    }
 }

@@ -29,12 +29,40 @@ pub enum Kind {
     Cloud,
 }
 
+/// When something was created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Created {
+    At(SystemTime),
+    /// This file system does not keep it. Happens outside Windows.
+    NotKept,
+    Unknown,
+}
+
+impl Created {
+    pub fn at(self) -> Option<SystemTime> {
+        match self {
+            Self::At(time) => Some(time),
+            Self::NotKept | Self::Unknown => None,
+        }
+    }
+}
+
+impl From<io::Result<SystemTime>> for Created {
+    fn from(answer: io::Result<SystemTime>) -> Self {
+        match answer {
+            Ok(time) => Self::At(time),
+            Err(error) if error.kind() == ErrorKind::Unsupported => Self::NotKept,
+            Err(_) => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub name: OsString,
     pub kind: Kind,
     pub bytes: u64,
-    pub created: Option<SystemTime>,
+    pub created: Created,
     pub modified: Option<SystemTime>,
 }
 
@@ -44,7 +72,7 @@ impl Entry {
             name,
             kind: kind(meta),
             bytes: if meta.is_file() { meta.len() } else { 0 },
-            created: meta.created().ok(),
+            created: meta.created().into(),
             modified: meta.modified().ok(),
         }
     }
@@ -52,7 +80,12 @@ impl Entry {
     /// The later of creation and last write. Unpacked files keep an old write
     /// time, so one of the two alone says nothing.
     pub fn newest(&self) -> Option<SystemTime> {
-        Some(self.created?.max(self.modified?))
+        let modified = self.modified?;
+        match self.created {
+            Created::At(created) => Some(created.max(modified)),
+            Created::NotKept => Some(modified),
+            Created::Unknown => None,
+        }
     }
 
     pub fn is_folder(&self) -> bool {
@@ -110,6 +143,24 @@ fn kind_of(link: bool, folder: bool, attributes: u32) -> Kind {
     }
 }
 
+/// What is at this path itself, not what a link there leads to.
+fn kind_at(path: &Path) -> Option<Kind> {
+    fs::symlink_metadata(path).ok().map(|meta| kind(&meta))
+}
+
+pub fn is_folder(path: &Path) -> bool {
+    kind_at(path) == Some(Kind::Folder)
+}
+
+pub fn is_file(path: &Path) -> bool {
+    kind_at(path) == Some(Kind::File)
+}
+
+/// Really gone, not merely out of reach.
+pub fn is_missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
 pub struct Reading {
     pub entries: Vec<Entry>,
     /// Nothing was refused and nothing cut it short.
@@ -128,7 +179,7 @@ pub fn read(scan: &Scan, folder: &Path) -> Option<Reading> {
     };
     let mut entries = Vec::new();
     let mut whole = true;
-    let mut bytes = 0;
+    let mut bytes = 0_u64;
     let mut files = 0;
     for (index, item) in listing.enumerate() {
         if index % STOP_EVERY == 0 && scan.stopped() {
@@ -138,7 +189,7 @@ pub fn read(scan: &Scan, folder: &Path) -> Option<Reading> {
         match item.and_then(|item| Ok(Entry::new(item.file_name(), &item.metadata()?))) {
             Ok(entry) => {
                 files += u64::from(entry.is_file());
-                bytes += entry.bytes;
+                bytes = bytes.saturating_add(entry.bytes);
                 entries.push(entry);
             }
             Err(_) => whole = false,
@@ -196,7 +247,7 @@ impl Tree {
             tree.entries.push(FileEntry {
                 path: PathBuf::new(),
                 bytes: entry.bytes,
-                created: entry.created,
+                created: entry.created.at(),
                 modified,
             });
         }
@@ -251,7 +302,7 @@ impl Tree {
             Kind::Folder => {}
             Kind::File => {
                 self.files += 1;
-                self.bytes += entry.bytes;
+                self.bytes = self.bytes.saturating_add(entry.bytes);
                 self.personal |= protect::personal(Path::new(&entry.name));
             }
         }
@@ -260,7 +311,7 @@ impl Tree {
     }
 
     fn merge(&mut self, other: &Self) {
-        self.bytes += other.bytes;
+        self.bytes = self.bytes.saturating_add(other.bytes);
         self.files += other.files;
         self.links += other.links;
         self.cloud += other.cloud;
@@ -293,22 +344,25 @@ pub fn measure(scan: &Scan, roots: &[PathBuf]) -> Vec<Tree> {
         .enumerate()
         .map(|(root, path)| {
             let mut tree = Tree::default();
-            if let Ok(meta) = fs::symlink_metadata(path) {
-                let entry = Entry::new(path.file_name().unwrap_or_default().to_owned(), &meta);
-                tree.whole = true;
-                tree.add(&entry);
-                if entry.is_folder() {
-                    jobs.push(Job { root, child: None, folder: path.clone() });
-                } else if entry.is_file()
-                    && let Some(modified) = entry.modified
-                {
-                    tree.entries.push(FileEntry {
-                        path: PathBuf::new(),
-                        bytes: entry.bytes,
-                        created: entry.created,
-                        modified,
-                    });
+            match fs::symlink_metadata(path) {
+                Ok(meta) => {
+                    let entry = Entry::new(path.file_name().unwrap_or_default().to_owned(), &meta);
+                    tree.whole = true;
+                    tree.add(&entry);
+                    if entry.is_folder() {
+                        jobs.push(Job { root, child: None, folder: path.clone() });
+                    } else if entry.is_file()
+                        && let Some(modified) = entry.modified
+                    {
+                        tree.entries.push(FileEntry {
+                            path: PathBuf::new(),
+                            bytes: entry.bytes,
+                            created: entry.created.at(),
+                            modified,
+                        });
+                    }
                 }
+                Err(error) => note(scan, &error),
             }
             Mutex::new(Sum { tree, children: Vec::new() })
         })
@@ -346,7 +400,7 @@ fn add_folder(scan: &Scan, job: &Job, top: &Path, sum: &Mutex<Sum>) -> Vec<Job> 
             here.entries.push(FileEntry {
                 path: relative.to_path_buf(),
                 bytes: entry.bytes,
-                created: entry.created,
+                created: entry.created.at(),
                 modified,
             });
         }
@@ -355,7 +409,7 @@ fn add_folder(scan: &Scan, job: &Job, top: &Path, sum: &Mutex<Sum>) -> Vec<Job> 
     let mut sum = lock(sum);
     sum.tree.merge(&here);
     if let Some(part) = job.child.and_then(|child| sum.children.get_mut(child)) {
-        part.bytes += here.bytes;
+        part.bytes = part.bytes.saturating_add(here.bytes);
     }
     let mut more = Vec::new();
     for entry in &reading.entries {
@@ -372,16 +426,19 @@ fn add_folder(scan: &Scan, job: &Job, top: &Path, sum: &Mutex<Sum>) -> Vec<Job> 
     more
 }
 
-/// Every file inside, links left aside.
-pub fn files(scan: &Scan, folder: &Path) -> Vec<PathBuf> {
-    let found = Mutex::new(Vec::new());
+/// Every file inside, links left aside. `None` if a part cannot be read.
+pub fn files(scan: &Scan, folder: &Path) -> Option<Vec<PathBuf>> {
+    let found = Mutex::new(Some(Vec::new()));
     crawl(scan.stop, vec![folder.to_owned()], &|folder: PathBuf| {
-        let Some(reading) = read(scan, &folder) else {
+        let Some(reading) = read(scan, &folder).filter(|reading| reading.whole) else {
+            *lock(&found) = None;
             return Vec::new();
         };
         let path = |entry: &Entry| folder.join(&entry.name);
         let files = reading.entries.iter().filter(|entry| entry.is_file());
-        lock(&found).extend(files.map(path));
+        if let Some(found) = lock(&found).as_mut() {
+            found.extend(files.map(path));
+        }
         let folders = reading.entries.iter().filter(|entry| entry.is_folder());
         folders.map(path).collect()
     });
@@ -397,14 +454,19 @@ pub fn largest(mut parts: Vec<Part>) -> Vec<Part> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
+    use crate::answers::Answers;
+    use crate::testing::Pc;
     use crate::when::days;
 
     #[test]
     fn an_unpacked_file_is_as_new_as_its_creation() {
         let early = Some(SystemTime::UNIX_EPOCH + days(10));
         let late = Some(SystemTime::UNIX_EPOCH + days(20));
-        let newest = |created, modified| {
+        let newest = |created: Option<SystemTime>, modified| {
+            let created = created.map_or(Created::Unknown, Created::At);
             Entry { name: "a".into(), kind: Kind::File, bytes: 1, created, modified }.newest()
         };
         assert_eq!(newest(late, early), late);
@@ -422,5 +484,41 @@ mod tests {
         assert_eq!(kind_of(false, false, 0x1000), Kind::Cloud);
         assert_eq!(kind_of(false, true, 0x410), Kind::Link);
         assert_eq!(kind_of(true, true, 0x410), Kind::Link);
+    }
+
+    fn plain_file(bytes: u64) -> Entry {
+        let early = Some(SystemTime::UNIX_EPOCH + days(10));
+        let created = early.map_or(Created::Unknown, Created::At);
+        Entry { name: "a".into(), kind: Kind::File, bytes, created, modified: early }
+    }
+
+    #[test]
+    fn a_disk_that_keeps_no_creation_time_still_has_a_write_time() {
+        let modified = Some(SystemTime::UNIX_EPOCH + days(10));
+        let newest = |answer: io::Result<SystemTime>| {
+            Entry { name: "a".into(), kind: Kind::File, bytes: 1, created: answer.into(), modified }.newest()
+        };
+        assert_eq!(newest(Err(ErrorKind::Unsupported.into())), modified);
+        assert_eq!(newest(Err(ErrorKind::PermissionDenied.into())), None);
+    }
+
+    #[test]
+    fn sizes_that_do_not_fit_stay_at_the_most() {
+        let mut tree = Tree::of_file(&plain_file(u64::MAX));
+        tree.add(&plain_file(1));
+        tree.merge(&Tree::of_file(&plain_file(1)));
+        assert_eq!((tree.bytes, tree.files), (u64::MAX, 3));
+    }
+
+    #[test]
+    fn what_cannot_be_asked_about_counts_as_skipped() {
+        let pc = Pc::new();
+        let stop = AtomicBool::new(false);
+        let answers = Answers::default();
+        let scan = Scan::new(&pc.host, pc.now, &stop, &|_| {}, &answers);
+        assert!(!measure(&scan, &[pc.path("gone")])[0].whole());
+        assert_eq!(scan.summary(0).skipped, 0);
+        assert!(!measure(&scan, &[pc.path("a\0b")])[0].whole());
+        assert_eq!(scan.summary(0).skipped, 1);
     }
 }

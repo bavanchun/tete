@@ -3,8 +3,9 @@
 mod msi;
 mod pe;
 
-use std::fs::File;
 use std::path::Path;
+
+use crate::context::Scan;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Product {
@@ -19,13 +20,13 @@ impl Product {
     }
 }
 
-/// `None` if the file is no installer, says nothing, or cannot be read.
-pub fn of_file(path: &Path) -> Option<Product> {
+/// `None` if the file is no installer, says nothing, or must not be opened.
+pub fn of_file(scan: &Scan, path: &Path) -> Option<Product> {
     let extension = path.extension()?;
     if extension.eq_ignore_ascii_case("exe") {
-        pe::product(File::open(path).ok()?)
+        pe::product(scan.open(path)?)
     } else if extension.eq_ignore_ascii_case("msi") {
-        msi::product(File::open(path).ok()?)
+        msi::product(scan.open(path)?)
     } else {
         None
     }
