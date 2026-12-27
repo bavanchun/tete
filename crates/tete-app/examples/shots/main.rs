@@ -68,6 +68,7 @@ impl Session {
                 self.tick += 1;
             }
             self.app.draw(&mut self.canvas, self.now);
+            self.app.shown(self.now);
             self.answer();
             self.now += 1.0 / 60.0;
         }

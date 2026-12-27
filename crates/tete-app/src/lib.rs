@@ -147,6 +147,15 @@ impl App {
         }
     }
 
+    /// Call it once the last frame is really on the screen. Clicks that delete
+    /// something count only after their question could be read.
+    pub fn shown(&mut self, now: f64) {
+        let visible = Layout::fits(self.state.size);
+        if let Some(overlay) = &mut self.state.overlay {
+            overlay.look(visible, now);
+        }
+    }
+
     /// When the next frame is due if nothing else happens. `None`: sleep.
     pub fn wake(&self) -> Option<f64> {
         self.motion.wake()

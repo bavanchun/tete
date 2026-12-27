@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use tete_core::{FileEntry, Part};
 
 use crate::context::Scan;
+use crate::kinds;
 use crate::pool::{crawl, lock};
 use crate::protect;
 
@@ -237,6 +238,8 @@ pub struct Tree {
     pub protected: bool,
     /// Holds a document, drawing or similar that a person may have made.
     pub personal: bool,
+    /// Holds a file that is neither throwaway nor part of a program.
+    pub unknown: bool,
     /// The largest things directly inside.
     pub parts: Vec<Part>,
     /// Per-file snapshot relative to the target, sorted.
@@ -313,6 +316,7 @@ impl Tree {
                 self.files += 1;
                 self.bytes = self.bytes.saturating_add(entry.bytes);
                 self.personal |= protect::personal(Path::new(&entry.name));
+                self.unknown |= !kinds::scratch(Path::new(&entry.name));
             }
         }
         self.protected |= protect::forbidden_name(&entry.name);
@@ -326,6 +330,7 @@ impl Tree {
         self.cloud += other.cloud;
         self.protected |= other.protected;
         self.personal |= other.personal;
+        self.unknown |= other.unknown;
         self.whole &= other.whole;
         self.undated |= other.undated;
         self.newest = self.newest.max(other.newest);

@@ -7,9 +7,16 @@ use tete_core::Phrase;
 use super::cleaning::{Cleaning, Stage};
 use crate::words::dialogs as words;
 
+/// Seconds that a question has to be on the screen before a click may give an
+/// answer that cannot be taken back. The second half of a double click would
+/// otherwise answer what nobody has read.
+const READ: f64 = 0.5;
+
 #[derive(Debug, Clone)]
 pub struct Overlay {
     pub opened: f64,
+    /// Since when the current question or result is on the screen, if it is.
+    shown: Option<f64>,
     pub kind: Kind,
     /// The selected button. Pressing the first one never loses anything for
     /// good.
@@ -50,12 +57,14 @@ pub struct Choice {
     pub label: Phrase,
     /// Cannot be taken back.
     pub grave: bool,
+    /// Stands at the right edge, away from the others.
+    pub apart: bool,
     pub then: Then,
 }
 
 impl Choice {
     const fn new(label: Phrase, then: Then) -> Self {
-        Self { key: None, label, grave: false, then }
+        Self { key: None, label, grave: false, apart: false, then }
     }
 
     fn key(self, key: char) -> Self {
@@ -65,11 +74,31 @@ impl Choice {
     fn grave(self) -> Self {
         Self { grave: true, ..self }
     }
+
+    fn apart(self) -> Self {
+        Self { apart: true, ..self }
+    }
 }
 
 impl Overlay {
     pub const fn new(kind: Kind, now: f64) -> Self {
-        Self { opened: now, kind, choice: 0 }
+        Self { opened: now, shown: None, kind, choice: 0 }
+    }
+
+    /// The dialog asks or says something new, with the safe button selected.
+    pub const fn turn_page(&mut self) {
+        (self.choice, self.shown) = (0, None);
+    }
+
+    /// A frame reached the screen, with or without this dialog in it.
+    pub fn look(&mut self, visible: bool, now: f64) {
+        self.shown = visible.then(|| self.shown.unwrap_or(now));
+    }
+
+    /// Whether a click on this button counts yet.
+    pub fn takes_click(&self, choice: usize, now: f64) -> bool {
+        let grave = self.choices().get(choice).is_some_and(|c| c.grave);
+        !grave || self.shown.is_some_and(|since| now - since >= READ)
     }
 
     /// The buttons, from left to right.
@@ -97,7 +126,9 @@ fn choices(stage: &Stage) -> Vec<Choice> {
         Stage::Moved(_) => vec![
             Choice::new(words::LEAVE_THERE, Then::Close),
             Choice::new(words::PUT_BACK, Then::Undo).key('u'),
-            Choice::new(words::DELETE, Then::AskPurge).key('x').grave(),
+            // The next question must not put its last button under the same
+            // finger.
+            Choice::new(words::DELETE, Then::AskPurge).key('x').grave().apart(),
         ],
         Stage::Sure { back, .. } => vec![
             Choice::new(words::KEEP_THEM, if back.is_some() { Then::BackToResult } else { Then::Close }),

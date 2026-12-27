@@ -18,6 +18,6 @@ pub fn draw(ui: &mut Ui, overlay: &Overlay, question: &Question) {
         let title = text::cut_middle(&title, room);
         ui.put(area.x + 4, area.y + 2, &title, Pen::new(color::INK).bold());
         ui.paragraph(area.x + 4, area.y + 4, &line, room, color::MUTED);
-        buttons(ui, area.x + 3, area.bottom() - 2, &overlay.choices(), overlay.choice);
+        buttons(ui, area, &overlay.choices(), overlay.choice);
     });
 }

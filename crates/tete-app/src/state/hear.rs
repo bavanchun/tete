@@ -60,7 +60,7 @@ impl State {
             *stage = next;
         }
         if let Some(overlay) = &mut self.overlay {
-            overlay.choice = 0;
+            overlay.turn_page();
         }
     }
 
@@ -106,9 +106,13 @@ impl State {
                 }
                 self.say(toasts::pin_undone(&name, !pinned));
             }
-            _ => {
+            kind => {
                 if restored > 0 {
-                    self.cleanup.restored(id);
+                    let moved = match kind {
+                        Some(RecordKind::Recycled { moved, .. }) => moved,
+                        _ => Vec::new(),
+                    };
+                    self.cleanup.restored(id, moved.into_iter().map(|part| part.finding));
                 }
                 self.say(toasts::restored(restored, lost));
             }

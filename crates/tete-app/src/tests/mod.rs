@@ -1,10 +1,12 @@
 //! Whole sessions, played without a terminal.
 
+mod clicks;
 mod data;
 mod flows;
 mod fuzz;
 mod looks;
 mod others;
+mod put_back;
 
 use tete_core::{Area, Finding, Lang, Phrase, RecordState};
 use tete_ui::{Canvas, Key};
@@ -64,6 +66,7 @@ impl Session {
 
     fn frame(&mut self) {
         self.app.draw(&mut self.canvas, self.now);
+        self.app.shown(self.now);
         self.asked.extend(self.app.commands());
         self.now += FRAME;
     }

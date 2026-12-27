@@ -175,6 +175,7 @@ impl Runtime {
             write: encoded.elapsed(),
             bytes: bytes.len(),
         });
+        self.app.shown(self.now());
         self.drawn = start;
         Ok(())
     }

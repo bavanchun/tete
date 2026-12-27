@@ -7,6 +7,7 @@ use tete_core::{Action, Area, Group, Guard, Phrase};
 use super::{all, temp_folders};
 use crate::case::{Case, Item, MOST_TARGETS, Text};
 use crate::context::Scan;
+use crate::kinds;
 use crate::protect;
 use crate::walk::{self, Tree};
 use crate::when::Age;
@@ -38,23 +39,35 @@ pub fn run(scan: &Scan) {
 
     let (old, mut recent): (Vec<_>, Vec<_>) =
         loose.into_iter().partition(|item| Age::of(item.tree.newest(), scan.now, MIN_DAYS).enough());
-    let (personal, forgotten): (Vec<_>, Vec<_>) =
+    let (personal, others): (Vec<_>, Vec<_>) =
         old.into_iter().partition(|item| protect::personal(&item.path));
+    let (forgotten, unknown): (Vec<_>, Vec<_>) =
+        others.into_iter().partition(|item| kinds::throwaway(&item.path));
     report_forgotten(scan, &temp, forgotten);
     report_personal(scan, &temp, personal);
+    report_unknown(scan, &temp, unknown);
 
     recent.extend(temp_folders::run(scan, &temp, folders));
     report_recent(scan, &temp, recent);
 }
 
-fn report_forgotten(scan: &Scan, temp: &Path, mut files: Vec<Item>) {
+/// Files that nothing needs right now, as far as anybody could tell.
+struct Unneeded {
+    files: Vec<Item>,
+    /// There are more than were asked about.
+    more: bool,
+    free: Option<bool>,
+    unreferenced: Option<bool>,
+}
+
+fn unneeded(scan: &Scan, temp: &Path, mut files: Vec<Item>) -> Unneeded {
     files.sort_by_key(|item| std::cmp::Reverse(item.tree.bytes));
     let more = files.len() > MOST_TARGETS;
     files.truncate(MOST_TARGETS);
     let paths: Vec<PathBuf> = files.iter().map(|item| item.path.clone()).collect();
     let mut free = Vec::new();
     let mut unreferenced = Vec::new();
-    let kept: Vec<Item> = files
+    let files = files
         .into_iter()
         .zip(scan.free(&paths))
         .filter_map(|(item, open)| {
@@ -69,7 +82,12 @@ fn report_forgotten(scan: &Scan, temp: &Path, mut files: Vec<Item>) {
             Some(item)
         })
         .collect();
+    Unneeded { files, more, free: all(free), unreferenced: all(unreferenced) }
+}
 
+/// Only kinds of files that are surely throwaway. Everything here comes ticked.
+fn report_forgotten(scan: &Scan, temp: &Path, files: Vec<Item>) {
+    let Unneeded { files, more, free, unreferenced } = unneeded(scan, temp, files);
     let installers = scan.installers_idle();
     Case::new(
         "win.temp.file",
@@ -86,14 +104,51 @@ fn report_forgotten(scan: &Scan, temp: &Path, mut files: Vec<Item>) {
         },
     )
     .plus(words::untouched(MIN_DAYS))
-    .prove(all(free), words::not_in_use(), words::in_use())
-    .prove(all(unreferenced), words::nothing_points_here(), words::something_points_here())
+    .prove(free, words::not_in_use(), words::in_use())
+    .prove(unreferenced, words::nothing_points_here(), words::something_points_here())
     .prove(installers, words::no_installer(), words::installer_running())
     .wait_while(installers == Some(false), words::installer_reason(), words::finish_installing())
     .guard(guard())
     .reveal(temp)
     .cut_short(more)
-    .close(scan, kept);
+    .close(scan, files);
+}
+
+/// Nobody can say what these are, so nobody can say that they are junk.
+fn report_unknown(scan: &Scan, temp: &Path, files: Vec<Item>) {
+    let Unneeded { files, more, free, unreferenced } = unneeded(scan, temp, files);
+    let installers = scan.installers_idle();
+    Case::new(
+        "win.temp.unknown",
+        Area::Temp,
+        Group::Review,
+        Text {
+            name: Phrase::new("File lạ trong thư mục tạm", "Unfamiliar temporary files"),
+            about: Phrase::new(
+                "File nằm lẻ trong thư mục tạm, không thuộc loại nào chắc chắn là đồ bỏ.",
+                "Loose files in the temporary folder, of no kind that is surely throwaway.",
+            ),
+            reason: Phrase::new("chưa rõ là file gì", "kind not known"),
+            outcome: look_first(),
+        },
+    )
+    .plus(words::untouched(MIN_DAYS))
+    .minus(Phrase::new("Có thể là dữ liệu của bạn", "May be data of yours"))
+    .prove(free, words::not_in_use(), words::in_use())
+    .prove(unreferenced, words::nothing_points_here(), words::something_points_here())
+    .prove(installers, words::no_installer(), words::installer_running())
+    .wait_while(installers == Some(false), words::installer_reason(), words::finish_installing())
+    .guard(guard())
+    .reveal(temp)
+    .cut_short(more)
+    .close(scan, files);
+}
+
+fn look_first() -> Phrase {
+    Phrase::new(
+        "Bạn mất các file này. Mở xem trước khi bỏ.",
+        "These files are gone from the folder. Have a look before you clear them.",
+    )
 }
 
 /// A document in the temporary folder may be a rescue copy, or a file that was
@@ -119,10 +174,7 @@ fn report_personal(scan: &Scan, temp: &Path, mut files: Vec<Item>) {
                 "Documents, pictures and archives left in the temporary folder.",
             ),
             reason: Phrase::new("có thể là của bạn", "may be yours"),
-            outcome: Phrase::new(
-                "Bạn mất các file này. Mở xem trước khi bỏ.",
-                "These files are gone from the folder. Have a look before you clear them.",
-            ),
+            outcome: look_first(),
         },
     )
     .plus(words::untouched(MIN_DAYS))
@@ -248,6 +300,70 @@ mod tests {
     }
 
     #[test]
+    fn only_kinds_that_are_surely_throwaway_are_junk() {
+        for name in ["wct1.tmp", "SETUP.LOG", "boot.etl", "app.exe.4242.dmp", "a.mdmp", "a.hdmp"] {
+            let pc = Pc::new();
+            pc.file(&format!("Temp/{name}"), 2 * MB, 30);
+            let found = pc.scan(Area::Temp);
+            assert_eq!(found.rule("win.temp.file").group, Group::Junk, "{name}");
+            assert!(found.none("win.temp.unknown"), "{name}");
+        }
+        for name in [
+            "điểm.csv",
+            "ghi chú.txt",
+            "passwords.kdbx",
+            "key.pem",
+            "model.dwfx",
+            "scan.tif",
+            "setup.exe",
+            "data.json",
+            "no extension",
+            ".tmp",
+            "tmp",
+            "a.log.xyz",
+            // Written beside the real one, and perhaps all that is left of it.
+            "passwords.kdbx.tmp",
+            "Đồ án.docx.tmp",
+        ] {
+            let pc = Pc::new();
+            pc.file(&format!("Temp/{name}"), 2 * MB, 30);
+            let found = pc.scan(Area::Temp);
+            assert!(found.none("win.temp.file"), "{name}");
+            let unknown = found.rule("win.temp.unknown");
+            assert_eq!((unknown.group, unknown.targets.len()), (Group::Review, 1), "{name}");
+            assert_eq!(unknown.guard, super::guard(), "{name}");
+        }
+    }
+
+    #[test]
+    fn unknown_files_do_not_hide_among_junk() {
+        let pc = Pc::new();
+        pc.file("Temp/a.tmp", 2 * MB, 30);
+        pc.file("Temp/b.csv", 4 * MB, 30);
+        pc.file("Temp/c.pdf", 8 * MB, 30);
+        pc.file("Temp/d.csv", 16 * MB, 3);
+        let found = pc.scan(Area::Temp);
+        for (rule, bytes) in
+            [("win.temp.file", 2), ("win.temp.unknown", 4), ("win.temp.personal", 8), ("win.temp.recent", 16)]
+        {
+            assert_eq!(found.rule(rule).bytes, bytes * MB, "{rule}");
+        }
+    }
+
+    #[test]
+    fn unknown_files_that_something_needs_are_left_out() {
+        let mut pc = Pc::new();
+        for (name, size) in [("a.dat", 2), ("b.dat", 4), ("c.dat", 8)] {
+            pc.file(&format!("Temp/{name}"), size * MB, 30);
+        }
+        pc.hold("Temp/b.dat");
+        pc.point_at("Temp/c.dat");
+        assert_eq!(pc.scan(Area::Temp).rule("win.temp.unknown").bytes, 2 * MB);
+        pc.host.installer_busy = Some(true);
+        assert_eq!(pc.scan(Area::Temp).rule("win.temp.unknown").group, Group::Hold);
+    }
+
+    #[test]
     fn documents_wait_for_installers_and_stay_when_something_needs_them() {
         let mut pc = Pc::new();
         pc.file("Temp/a.zip", 2 * MB, 30);
@@ -266,9 +382,14 @@ mod tests {
         for index in 0..=MOST_TARGETS {
             pc.file(&format!("Temp/{index}.tmp"), 4096, 30);
             pc.file(&format!("Temp/{index}.zip"), 4096, 30);
+            pc.file(&format!("Temp/{index}.dat"), 4096, 30);
         }
         let found = pc.scan(Area::Temp);
-        for (rule, group) in [("win.temp.file", Group::Junk), ("win.temp.personal", Group::Review)] {
+        for (rule, group) in [
+            ("win.temp.file", Group::Junk),
+            ("win.temp.personal", Group::Review),
+            ("win.temp.unknown", Group::Review),
+        ] {
             let cut = found.rule(rule);
             assert_eq!((cut.group, cut.targets.len()), (group, MOST_TARGETS));
             let says = |text: &str| cut.evidence.iter().any(|evidence| evidence.text.vi.contains(text));

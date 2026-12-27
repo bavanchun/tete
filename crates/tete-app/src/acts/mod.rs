@@ -107,7 +107,11 @@ impl State {
                 }
             }
             Spot::Shelf(shelf) => self.drawings.show_shelf(shelf),
-            Spot::Choice(choice) => self.choose(choice),
+            Spot::Choice(choice) => {
+                if self.overlay.as_ref().is_some_and(|o| o.takes_click(choice, self.now)) {
+                    self.choose(choice);
+                }
+            }
             Spot::Record(row) => self.journal.cursor = row,
         }
     }

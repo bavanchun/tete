@@ -42,7 +42,7 @@ pub fn draw(ui: &mut Ui, state: &State, overlay: &Overlay, cleaning: &Cleaning) 
         lane(ui, cleaning, x, floor, at);
         let drive = state.pc.system_drive().map(|d| (d.name.as_str(), d.free));
         ui.paragraph(x, floor + 2, &words::remark(l, cleaning, drive), LANE, color::MUTED);
-        buttons(ui, x - 1, area.bottom() - 2, &overlay.choices(), overlay.choice);
+        buttons(ui, area, &overlay.choices(), overlay.choice);
     });
     ui.canvas.paste(&beside);
 }

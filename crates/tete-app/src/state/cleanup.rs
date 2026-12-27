@@ -109,6 +109,9 @@ pub struct Cleanup {
     ticked: HashSet<String>,
     /// The group a finding had when its tick was last decided.
     decided: HashMap<String, Group>,
+    /// Findings that were put back. Somebody wanted them, so only the user
+    /// ticks them again.
+    wanted: HashSet<String>,
     folded: HashSet<Group>,
     /// Groups that show all of their rows.
     opened: HashSet<Group>,
@@ -125,6 +128,7 @@ impl Default for Cleanup {
             entries: Vec::new(),
             ticked: HashSet::new(),
             decided: HashMap::new(),
+            wanted: HashSet::new(),
             folded: HashSet::from([Group::Hold]),
             opened: HashSet::new(),
             cursor: Cursor::Head(Group::Junk),
@@ -174,7 +178,7 @@ impl Cleanup {
         if known != Some(finding.group) {
             // An old tick must not follow a finding into a more careful group.
             self.ticked.remove(&id);
-            if finding.group == Group::Junk {
+            if finding.group == Group::Junk && !self.wanted.contains(&id) {
                 self.ticked.insert(id.clone());
             }
         }
@@ -213,19 +217,22 @@ impl Cleanup {
         for id in ids {
             self.ticked.remove(id);
             self.decided.remove(id);
+            self.wanted.remove(id);
         }
     }
 
-    pub fn restored(&mut self, record: u64) {
+    /// Everything of this record is back where it was. It comes back unticked,
+    /// because what was wanted back must be chosen again before it goes. `ids`
+    /// also names what the list has forgotten or found anew since then.
+    pub fn restored(&mut self, record: u64, ids: impl IntoIterator<Item = String>) {
+        let mut back: HashSet<String> = ids.into_iter().collect();
         for entry in self.entries.iter_mut().filter(|e| e.place == Place::Bin(record)) {
             entry.place = Place::Here;
-            // Only junk comes ticked. Anything else was ticked by hand, and
-            // having been wanted back it must be chosen again before it goes.
-            if entry.finding.group == Group::Junk {
-                self.ticked.insert(entry.finding.id.clone());
-            }
             self.decided.insert(entry.finding.id.clone(), entry.finding.group);
+            back.insert(entry.finding.id.clone());
         }
+        self.ticked.retain(|id| !back.contains(id));
+        self.wanted.extend(back);
     }
 
     pub fn purged(&mut self, record: u64) {

@@ -87,7 +87,10 @@ fn what_was_ticked_by_hand_comes_back_unticked() {
     s.hear(Msg::Undone { record: 9, restored: moved.len() as u32, lost: 0 });
     s.asked();
 
-    // Cleaning again takes the junk, and not the cache that was wanted back.
+    // Choosing the junk again takes the junk, and not the cache that was
+    // wanted back.
+    s.key(Key::Home);
+    s.keys(" ");
     s.key(Key::Enter);
     s.key(Key::Enter);
     let again = s.answer_clean(&[]);
@@ -240,7 +243,7 @@ fn an_app_is_removed_by_the_system_after_a_question() {
     assert_eq!(s.asked(), [Cmd::OpenUri("ms-settings:appsfeatures")]);
 }
 
-fn dialog_stage(s: &Session) -> Option<&Stage> {
+pub fn dialog_stage(s: &Session) -> Option<&Stage> {
     match s.app.state.overlay.as_ref().map(|o| &o.kind) {
         Some(Kind::Cleaning(cleaning)) => Some(&cleaning.stage),
         _ => None,
@@ -263,7 +266,8 @@ fn in_flight_dialogs_cannot_be_dismissed_early() {
     assert!(matches!(dialog_stage(&s), Some(Stage::Undoing(_))));
 
     s.hear(Msg::Undone { record: 9, restored: 4, lost: 0 });
-    s.keys("2");
+    // What came back has to be chosen again.
+    s.keys("2 ");
     s.key(Key::Enter);
     s.key(Key::Enter);
     s.answer_clean(&[]);

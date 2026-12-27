@@ -41,7 +41,9 @@ pub fn run(scan: &Scan, temp: &Path, folders: Vec<PathBuf>) -> Vec<Item> {
             rollback.push(item);
         } else if !Age::of(item.tree.newest(), scan.now, MIN_DAYS).enough() {
             recent.push(item);
-        } else if is_scrap(&item.name) && !item.tree.personal {
+        } else if is_scrap(&item.name) && !item.tree.personal && !item.tree.unknown {
+            // The name says who made the folder, not what was put into it
+            // later.
             scraps.push(item);
         } else {
             others.push(item);
@@ -553,10 +555,10 @@ mod tests {
         let pc = Pc::new();
         pc.file("Temp/nsw6F50.tmp/plugin.dll", 2 * MB, 30);
         for index in 1..2_000 {
-            pc.file(&format!("Temp/nsw6F50.tmp/{index}"), 0, 30);
+            pc.file(&format!("Temp/nsw6F50.tmp/{index}.dll"), 0, 30);
         }
         assert_eq!(pc.scan(Area::Temp).rule("win.temp.scraps").group, Group::Junk);
-        pc.file("Temp/nsw6F50.tmp/2000", 0, 30);
+        pc.file("Temp/nsw6F50.tmp/2000.dll", 0, 30);
         assert_eq!(pc.scan(Area::Temp).rule("win.temp.scraps").group, Group::Review);
     }
 
@@ -603,6 +605,35 @@ mod tests {
         let found = pc.scan(Area::Temp);
         assert_eq!(found.rule("win.temp.scraps").targets.len(), 1);
         assert_eq!(found.rule("win.temp.folder").targets.len(), 1);
+    }
+
+    #[test]
+    fn scraps_with_something_unknown_inside_are_not_junk() {
+        for name in ["passwords.kdbx", "key.pem", "điểm.csv", "scan.tif", "sub/notes.txt", "no extension"]
+        {
+            let pc = Pc::new();
+            pc.file("Temp/nsw6F50.tmp/plugin.dll", 2 * MB, 30);
+            pc.file(&format!("Temp/scoped_dir12_34/{name}"), 2 * MB, 30);
+            pc.file("Temp/scoped_dir12_34/plugin.dll", 2 * MB, 30);
+            let found = pc.scan(Area::Temp);
+            let scraps = found.rule("win.temp.scraps");
+            assert_eq!((scraps.group, scraps.bytes), (Group::Junk, 2 * MB), "{name}");
+            let folder = found.rule("win.temp.folder");
+            assert_eq!((folder.group, folder.bytes), (Group::Review, 4 * MB), "{name}");
+        }
+    }
+
+    #[test]
+    fn scraps_of_program_parts_and_throwaway_files_are_junk() {
+        let pc = Pc::new();
+        for name in
+            ["Setup.exe", "app.msi", "data1.cab", "lib/x.pyd", "x.ocx", "a.crx3", "install.log", "1.tmp"]
+        {
+            pc.file(&format!("Temp/nsw6F50.tmp/{name}"), MB, 30);
+        }
+        let found = pc.scan(Area::Temp);
+        assert_eq!(found.rule("win.temp.scraps").group, Group::Junk);
+        assert!(found.none("win.temp.folder"));
     }
 
     #[test]
@@ -659,7 +690,7 @@ mod tests {
     fn what_was_left_out_is_named_for_what_it_is() {
         let pc = Pc::new();
         pc.file("Temp/nsw6F50.tmp/tool.dll", 2 * MB, 30);
-        pc.file("Temp/nsw6F51.tmp/.git/x", 2 * MB, 30);
+        pc.file("Temp/nsw6F51.tmp/.git/x.dll", 2 * MB, 30);
         let scraps = pc.scan(Area::Temp).rule("win.temp.scraps");
         assert_eq!((scraps.group, scraps.bytes), (Group::Junk, 2 * MB));
         let left_out = words::protected_left_out();

@@ -7,6 +7,7 @@
 mod answers;
 mod case;
 mod context;
+mod kinds;
 mod pool;
 mod product;
 mod protect;
