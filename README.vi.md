@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Trạng thái: đang thiết kế" src="https://img.shields.io/badge/trạng_thái-đang_thiết_kế-e8b765?style=for-the-badge&labelColor=10212b">
+  <img alt="Trạng thái: bản sớm" src="https://img.shields.io/badge/trạng_thái-bản_sớm-e8b765?style=for-the-badge&labelColor=10212b">
   <img alt="Viết bằng Rust" src="https://img.shields.io/badge/viết_bằng-Rust-b06f38?style=for-the-badge&labelColor=10212b&logo=rust&logoColor=ece8d4">
   <img alt="Windows trước" src="https://img.shields.io/badge/Windows-trước-5b9bab?style=for-the-badge&labelColor=10212b">
   <a href="LICENSE"><img alt="Giấy phép: GPL-3.0" src="https://img.shields.io/badge/giấy_phép-GPL--3.0-86c79a?style=for-the-badge&labelColor=10212b"></a>
@@ -27,7 +27,19 @@
 <p align="center"><sub>Trăng là điểm sức khỏe của máy. Dọn rác xong, trăng tròn dần, và con tê tê ra bờ hồ đi dạo.</sub></p>
 
 > [!NOTE]
-> Tê Tê còn đang thiết kế nên chưa có bản tải về. Hình ở đây lấy từ bản mẫu bấm được, với số liệu ví dụ.
+> Đây là bản sớm. Chưa có bản tải về nên bạn tự build. Hình ở đây lấy từ bản mẫu bấm được, với số liệu ví dụ.
+
+## Chạy thử
+
+Bạn cần cài [Rust](https://rustup.rs); dự án tự chọn đúng phiên bản.
+
+```powershell
+git clone https://github.com/bavanchun/tete
+cd tete
+cargo run --release -p tete -- --demo
+```
+
+`--demo` dùng số liệu bịa và không đụng gì tới máy bạn. Bỏ cờ này đi thì Tê Tê xem máy thật: đọc ổ đĩa, và có thể chuyển file vào Thùng rác, xóa hẳn khỏi đó, bật tắt ứng dụng mở cùng máy, lúc nào cũng phải do bạn bảo. Bản này chưa được dùng nhiều trên máy thật, nên hãy đọc kỹ danh sách trước khi đồng ý.
 
 ## Bốn màn hình, không lạc đường
 
@@ -72,17 +84,17 @@ Con tê tê không chắc thì cuộn tròn lại. Tê Tê cũng vậy: không b
 
 ## Các chặng
 
-- [ ] Thiết kế giao diện, đang duyệt
-- [ ] Màn Sức khỏe
-- [ ] Màn Dọn dẹp, chỉ báo cáo
-- [ ] Màn Mở cùng máy
-- [ ] Màn Bản vẽ
-- [ ] Dọn rác vào Thùng rác
+- [x] Màn Sức khỏe
+- [x] Màn Dọn dẹp, có Thùng rác, hoàn tác và nhật ký
+- [x] Màn Mở cùng máy
+- [x] Màn Bản vẽ
+- [ ] Thử thêm trên máy Windows thật
+- [ ] Bản tải về
 - [ ] macOS và Linux
 
 ## Đóng góp
 
-Code sẽ có ở đây khi thiết kế đã chốt. Quy tắc làm việc đã có trong [CONTRIBUTING.md](CONTRIBUTING.md).
+Quy tắc làm việc có trong [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Ghi công và giấy phép
 

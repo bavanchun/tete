@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Status: in design" src="https://img.shields.io/badge/status-in_design-e8b765?style=for-the-badge&labelColor=10212b">
+  <img alt="Status: early build" src="https://img.shields.io/badge/status-early_build-e8b765?style=for-the-badge&labelColor=10212b">
   <img alt="Built with Rust" src="https://img.shields.io/badge/built_with-Rust-b06f38?style=for-the-badge&labelColor=10212b&logo=rust&logoColor=ece8d4">
   <img alt="Windows first" src="https://img.shields.io/badge/Windows-first-5b9bab?style=for-the-badge&labelColor=10212b">
   <a href="LICENSE"><img alt="Licence: GPL-3.0" src="https://img.shields.io/badge/licence-GPL--3.0-86c79a?style=for-the-badge&labelColor=10212b"></a>
@@ -27,7 +27,19 @@
 <p align="center"><sub>The moon is your health score. Clear the junk, the moon fills up, and the pangolin comes out for a walk.</sub></p>
 
 > [!NOTE]
-> Tê Tê is still being designed, so there is nothing to download yet. The pictures come from the interactive prototype and show example data.
+> This is an early build. There is no download yet, so you build it yourself. The pictures come from the interactive prototype and show example data.
+
+## Try it
+
+You need [Rust](https://rustup.rs); the right version is picked up from the project.
+
+```powershell
+git clone https://github.com/bavanchun/tete
+cd tete
+cargo run --release -p tete -- --demo
+```
+
+`--demo` uses invented data and touches nothing on your PC. Leave it out to look at your own machine: the app then reads your disk, and can move files to the Recycle Bin, delete them from there, and switch startup apps, always after you ask it to. It has had little use on real PCs so far, so read what it lists before you say yes.
 
 ## Four screens, no maze
 
@@ -72,17 +84,17 @@ A pangolin rolls into a ball when it is unsure. Tê Tê does the same: when it c
 
 ## Roadmap
 
-- [ ] Interface design, now in review
-- [ ] Health screen
-- [ ] Cleanup that only reports
-- [ ] Startup apps
-- [ ] Drawings
-- [ ] Clearing junk into the Recycle Bin
+- [x] Health screen
+- [x] Cleanup, with the Recycle Bin, undo and a log
+- [x] Startup apps
+- [x] Drawings
+- [ ] More trials on real Windows PCs
+- [ ] A release you can download
 - [ ] macOS and Linux
 
 ## Contributing
 
-The code will land here once the design is settled. The house rules are already in [CONTRIBUTING.md](CONTRIBUTING.md).
+The house rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits and licence
 
