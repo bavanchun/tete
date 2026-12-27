@@ -183,6 +183,9 @@ mod tests {
     #[test]
     fn readings_are_within_their_bounds() {
         let mut meter = Meter::new();
+        // The programs are sampled once for the whole test. On a busy machine
+        // the real pace can run out between the two reads.
+        meter.top = Paced::new(Duration::MAX);
         let first = meter.read();
         assert!((0.0..=100.0).contains(&first.cpu));
         assert!(first.memory_used > 0 && first.memory_used < first.memory_total);

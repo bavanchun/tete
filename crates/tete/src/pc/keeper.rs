@@ -121,6 +121,13 @@ impl Desk {
     fn settle(&self, find: &Find<'_>) {
         let settled = self.cleaner.settle(find);
         self.show_journal();
+        // Said first, so that the warning about lost files stays on the screen.
+        if self.journal.unreadable() > 0 {
+            self.out.sorry(
+                "Có vài dòng lịch sử không đọc được, nên lịch sử có thể thiếu việc.",
+                "Some lines of the log could not be read, so it may be missing things.",
+            );
+        }
         if settled.iter().any(|one| matches!(one.fate, Fate::Gone | Fate::Unknown)) {
             self.out.sorry(
                 "Lần dọn trước bị ngắt giữa chừng và có tệp chưa rõ đang ở đâu. Hãy xem Thùng rác.",
@@ -231,6 +238,10 @@ impl Desk {
     }
 
     fn set_startup(&self, id: &str, name: &str, enabled: bool) {
+        self.switch_and_record(id, enabled, || self.journal.startup(id, name, enabled));
+    }
+
+    fn switch_and_record(&self, id: &str, enabled: bool, record: impl FnOnce() -> Result<u64, JournalError>) {
         if !self.may_write() {
             return;
         }
@@ -238,12 +249,28 @@ impl Desk {
             self.out.send(Msg::Failed(not_switched(&error)));
             return;
         }
-        let written = self.journal.startup(id, name, enabled);
+        // Without a record nothing could undo the switch later, so it does not
+        // stand.
+        let lost = record().is_err().then(|| self.take_back(id, enabled));
         self.show_startup();
-        if let Err(error) = written {
-            self.out.send(Msg::Failed(not_written(&error)));
+        if let Some(why) = lost {
+            self.out.send(Msg::Failed(why));
         }
         self.show_journal();
+    }
+
+    /// Puts an entry back as it was before a switch, and says how that went.
+    fn take_back(&self, id: &str, enabled: bool) -> Phrase {
+        match self.startups.set(id, !enabled) {
+            Ok(()) => Phrase::new(
+                "Không ghi được lịch sử, nên mục này được để như cũ.",
+                "The log could not be written, so the entry was left as it was.",
+            ),
+            Err(_) => Phrase::new(
+                "Mục này đã đổi nhưng không ghi được lịch sử, và không đổi lại được.",
+                "The entry stayed changed, and the log could not be written.",
+            ),
+        }
     }
 
     fn log_pin(&self, name: &str, pinned: bool) {
@@ -263,6 +290,15 @@ impl Desk {
     }
 
     fn save(&self, settings: &Settings) {
+        // A second window read the settings before the first one changed them.
+        // Writing its copy would undo those changes, such as a new pin.
+        if self.journal.is_read_only() {
+            self.out.sorry(
+                "Đang mở một cửa sổ Tê Tê khác, nên cài đặt ở đây không được lưu.",
+                "Another Tê Tê window is open, so settings are not saved here.",
+            );
+            return;
+        }
         if self.config.save(settings).is_err() {
             self.out.sorry("Không lưu được cài đặt.", "The settings could not be saved.");
         }
@@ -354,6 +390,7 @@ mod tests {
     use std::path::PathBuf;
 
     use tete_clean::{Kept, Outcome};
+    use tete_core::Lang;
     use tete_platform::host::SystemHost;
 
     use super::*;
@@ -363,6 +400,8 @@ mod tests {
     #[derive(Default)]
     struct FakeStartups {
         refuses: bool,
+        /// Refuses once this many switches went through.
+        refuses_after: Option<usize>,
         told: Arc<std::sync::Mutex<Vec<(String, bool)>>>,
     }
 
@@ -372,10 +411,11 @@ mod tests {
         }
 
         fn set(&self, id: &str, enabled: bool) -> Result<(), StartupError> {
-            if self.refuses {
+            let mut told = self.told.lock().unwrap();
+            if self.refuses || self.refuses_after.is_some_and(|most| told.len() >= most) {
                 return Err(StartupError::NotFound);
             }
-            self.told.lock().unwrap().push((id.to_owned(), enabled));
+            told.push((id.to_owned(), enabled));
             Ok(())
         }
     }
@@ -395,8 +435,15 @@ mod tests {
     }
 
     fn fixture(name: &str, startups: FakeStartups) -> Fixture {
+        fixture_over(name, startups, b"")
+    }
+
+    /// Like [`fixture`], with a log that was left on the disk by an earlier run.
+    fn fixture_over(name: &str, startups: FakeStartups, log: &[u8]) -> Fixture {
         let dir = std::env::temp_dir().join(format!("tete-keeper-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("journal.jsonl"), log).unwrap();
         let journal = Arc::new(Journal::open(&dir).unwrap());
         let cleaner = Cleaner::new(Arc::new(SystemHost), Arc::new(SystemTrash), journal.clone());
         let (sender, heard) = channel();
@@ -413,6 +460,11 @@ mod tests {
     impl Fixture {
         fn run(&self, job: Job) -> Vec<Msg> {
             self.desk.carry_out(job, &AtomicBool::new(false));
+            self.heard()
+        }
+
+        /// What was sent to the interface since the last look.
+        fn heard(&self) -> Vec<Msg> {
             let heard = self.heard.borrow_mut();
             heard
                 .try_iter()
@@ -461,6 +513,63 @@ mod tests {
         let heard = second.run(switch_off());
         assert!(matches!(heard[..], [Msg::Failed(_)]));
         assert!(told.lock().unwrap().is_empty());
+    }
+
+    fn disk_full() -> Result<u64, JournalError> {
+        Err(JournalError::Io(io::Error::other("disk full")))
+    }
+
+    fn says(msg: &Msg, words: &str) -> bool {
+        matches!(msg, Msg::Failed(why) if why.get(Lang::En).contains(words))
+    }
+
+    #[test]
+    fn a_switch_that_cannot_be_written_down_is_taken_back() {
+        let startups = FakeStartups::default();
+        let told = startups.told.clone();
+        let fixture = fixture("unwritten", startups);
+        fixture.desk.switch_and_record("run:a", false, disk_full);
+        let heard = fixture.heard();
+        assert_eq!(*told.lock().unwrap(), [("run:a".to_owned(), false), ("run:a".to_owned(), true)]);
+        assert!(heard.iter().any(|msg| says(msg, "could not be written")), "{heard:?}");
+        assert!(fixture.desk.journal.records().is_empty());
+    }
+
+    #[test]
+    fn a_switch_that_cannot_be_taken_back_either_is_owned_up_to() {
+        let startups = FakeStartups { refuses_after: Some(1), ..FakeStartups::default() };
+        let told = startups.told.clone();
+        let fixture = fixture("stuck", startups);
+        fixture.desk.switch_and_record("run:a", false, disk_full);
+        let heard = fixture.heard();
+        assert_eq!(*told.lock().unwrap(), [("run:a".to_owned(), false)]);
+        assert!(heard.iter().any(|msg| says(msg, "stayed changed")), "{heard:?}");
+    }
+
+    #[test]
+    fn a_second_window_leaves_the_settings_alone() {
+        let first = fixture("settings-first", FakeStartups::default());
+        let pinned = Settings { pins: vec!["run:a".to_owned()], ..Settings::default() };
+        first.run(Job::Save(pinned.clone()));
+        let mut second = fixture("settings-second", FakeStartups::default());
+        second.desk.journal = Arc::new(Journal::open(first.desk.config.dir()).unwrap());
+        second.desk.config = Config::new(first.desk.config.dir().to_path_buf());
+        let heard = second.run(Job::Save(Settings::default()));
+        assert_eq!(first.desk.config.load().pins, pinned.pins);
+        assert!(heard.iter().any(|msg| says(msg, "not saved")), "{heard:?}");
+    }
+
+    #[test]
+    fn damaged_lines_of_the_log_are_reported() {
+        let damaged = fixture_over("damaged", FakeStartups::default(), b"{\"v\":1,\"seq\":0,\"at\n");
+        damaged.desk.settle(&|_, _| Ok(None));
+        let heard = damaged.heard();
+        assert!(heard.iter().any(|msg| says(msg, "could not be read")), "{heard:?}");
+
+        let whole = fixture("whole", FakeStartups::default());
+        whole.desk.settle(&|_, _| Ok(None));
+        let heard = whole.heard();
+        assert!(!heard.iter().any(|msg| matches!(msg, Msg::Failed(_))), "{heard:?}");
     }
 
     #[test]

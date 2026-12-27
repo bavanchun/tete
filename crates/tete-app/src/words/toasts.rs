@@ -88,6 +88,15 @@ pub fn pin_undone(name: &str, pinned: bool) -> Phrase {
     })
 }
 
+pub fn same_name(name: &str) -> Phrase {
+    Phrase::with(|l| {
+        l.pick(
+            format!("Có nhiều mục tên {name}. Bấm P trên mục muốn đổi"),
+            format!("Several entries are named {name}. Press P on the one you mean"),
+        )
+    })
+}
+
 pub fn switched(name: &str, on: bool) -> Phrase {
     Phrase::with(|l| {
         let (vi, en) = if on { ("bật", "on") } else { ("tắt", "off") };

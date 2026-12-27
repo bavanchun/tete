@@ -5,7 +5,7 @@ mod dialogs;
 mod drawings;
 mod startup;
 
-use tete_core::Group;
+use tete_core::{Group, RecordKind};
 
 use crate::Cmd;
 use crate::layout::Layout;
@@ -228,6 +228,14 @@ impl State {
     }
 
     pub fn undo(&mut self, record: u64) {
+        // Guessing between namesakes could take the pin off the wrong program.
+        if let Some(RecordKind::Pinned { name, pinned }) = self.journal.record(record).map(|r| &r.kind)
+            && self.pinned_as_recorded(name, *pinned).len() > 1
+        {
+            let why = toasts::same_name(name);
+            self.warn(why);
+            return;
+        }
         if self.journal.start_undo(record) {
             self.ask_for(Cmd::Undo(record));
             self.say(toasts::UNDOING);

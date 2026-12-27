@@ -11,7 +11,8 @@ use crate::words::dialogs as words;
 pub struct Overlay {
     pub opened: f64,
     pub kind: Kind,
-    /// The selected button. The first one is always the safe one.
+    /// The selected button. Pressing the first one never loses anything for
+    /// good.
     pub choice: usize,
 }
 

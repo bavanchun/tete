@@ -74,6 +74,28 @@ fn clearing_needs_a_yes_and_can_be_undone() {
 }
 
 #[test]
+fn what_was_ticked_by_hand_comes_back_unticked() {
+    let mut s = Session::settled(BOTH[1]);
+    s.keys("2");
+    s.click_on("Edge cache");
+    s.keys(" ");
+    s.key(Key::Enter);
+    s.key(Key::Enter);
+    let moved = s.answer_clean(&[]);
+    assert!(moved.iter().any(|f| f.id == "edge"));
+    s.keys("u");
+    s.hear(Msg::Undone { record: 9, restored: moved.len() as u32, lost: 0 });
+    s.asked();
+
+    // Cleaning again takes the junk, and not the cache that was wanted back.
+    s.key(Key::Enter);
+    s.key(Key::Enter);
+    let again = s.answer_clean(&[]);
+    assert!(again.iter().all(|f| f.group == Group::Junk), "{again:?}");
+    assert_eq!(again.len(), moved.len() - 1);
+}
+
+#[test]
 fn deleting_for_good_has_its_own_question_with_the_safe_answer_first() {
     for (lang, question, warning) in [
         (BOTH[0], "Xóa hẳn 4 mục này?", "Không lấy lại được nữa"),

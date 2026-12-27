@@ -44,6 +44,37 @@ fn a_pin_protects_until_it_is_taken_off() {
     assert!(matches!(&s.asked()[..], [Cmd::SetStartup { enabled: false, .. }]));
 }
 
+/// Two entries called UniKey, `run/UniKey` first, with these pinned.
+fn twins(pinned: &[&str]) -> Session {
+    let mut s = Session::settled(BOTH[1]);
+    let mut apps = data::startup();
+    let twin = apps.iter().find(|a| a.id == "run/UniKey").cloned();
+    apps.extend(twin.map(|a| tete_core::StartupApp { id: "task/UniKey".into(), ..a }));
+    s.hear(Msg::Startup(apps));
+    s.app.state.settings.pins = pinned.iter().map(ToString::to_string).collect();
+    s.hear(Msg::Journal(data::journal()));
+    s.asked();
+    s
+}
+
+#[test]
+fn a_pin_is_undone_on_the_entry_that_has_it_among_namesakes() {
+    let mut s = twins(&["task/UniKey"]);
+    s.keys("u");
+    assert_eq!(s.asked(), [Cmd::Undo(6)]);
+    s.hear(Msg::Undone { record: 6, restored: 1, lost: 0 });
+    assert!(s.app.state.settings.pins.is_empty(), "{:?}", s.app.state.settings.pins);
+}
+
+#[test]
+fn a_pin_that_could_mean_two_entries_is_left_for_the_user() {
+    let mut s = twins(&["run/UniKey", "task/UniKey"]);
+    s.keys("u");
+    assert!(s.asked().is_empty());
+    assert!(s.sees("Several entries are named UniKey"), "{}", s.text());
+    assert_eq!(s.app.state.settings.pins, ["run/UniKey", "task/UniKey"]);
+}
+
 #[test]
 fn an_entry_of_the_whole_pc_opens_the_system_page() {
     let mut s = Session::settled(BOTH[1]);

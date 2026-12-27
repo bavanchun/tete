@@ -219,7 +219,11 @@ impl Cleanup {
     pub fn restored(&mut self, record: u64) {
         for entry in self.entries.iter_mut().filter(|e| e.place == Place::Bin(record)) {
             entry.place = Place::Here;
-            self.ticked.insert(entry.finding.id.clone());
+            // Only junk comes ticked. Anything else was ticked by hand, and
+            // having been wanted back it must be chosen again before it goes.
+            if entry.finding.group == Group::Junk {
+                self.ticked.insert(entry.finding.id.clone());
+            }
             self.decided.insert(entry.finding.id.clone(), entry.finding.group);
         }
     }

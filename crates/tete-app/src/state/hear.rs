@@ -101,9 +101,8 @@ impl State {
                 self.say(toasts::startup_undone(&name));
             }
             Some(RecordKind::Pinned { name, pinned }) => {
-                let app = self.startup.apps().iter().find(|a| a.name == name).map(|a| a.id.clone());
-                if let Some(id) = app {
-                    self.set_pin(&id, !pinned);
+                if let [id] = &self.pinned_as_recorded(&name, pinned)[..] {
+                    self.set_pin(&id.clone(), !pinned);
                 }
                 self.say(toasts::pin_undone(&name, !pinned));
             }
@@ -114,6 +113,14 @@ impl State {
                 self.say(toasts::restored(restored, lost));
             }
         }
+    }
+
+    /// The entries a pin record can still mean: those of that name which are
+    /// pinned or not as the record left them. A record keeps only the name, and
+    /// two programs may share one.
+    pub fn pinned_as_recorded(&self, name: &str, pinned: bool) -> Vec<String> {
+        let named = self.startup.apps().iter().filter(|a| a.name == name);
+        named.filter(|a| self.is_pinned(&a.id) == pinned).map(|a| a.id.clone()).collect()
     }
 
     pub fn set_pin(&mut self, id: &str, pinned: bool) {
