@@ -33,18 +33,20 @@ When two of them pull in different directions, the higher one wins.
 
 ## Git
 
-| Branch | Holds | Release made from it |
-| --- | --- | --- |
-| `main` | the latest stable code | stable, `v1.2.3` |
-| `dev` | the next version, always building | beta, `v1.2.3-beta.1` |
-| `feat/…`, `fix/…`, `docs/…`, `chore/…` | one piece of work | none |
-
-- Work starts from `dev` and comes back to it through a pull request.
-- `dev` reaches `main` through a pull request when a version is ready to be called stable.
-- A fix that cannot wait starts from `main`, and `main` is merged back into `dev`.
+- `main` always works. Changes arrive through a branch and a pull request.
+- Branch names: `feat/…`, `fix/…`, `docs/…`, `chore/…`.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/), in English, in the imperative mood. One idea per commit.
 - Keep pull requests small. Say what changed, why, and how you checked it.
 - Never commit keys, passwords, scans of a personal computer or copyrighted sample files.
+
+## Versions
+
+Versions follow [Semantic Versioning](https://semver.org/). Both channels are tagged on `main`:
+
+| Channel | Tag | Published as |
+| --- | --- | --- |
+| beta | `v1.2.3-beta.1` | pre-release, to try first |
+| stable | `v1.2.3` | latest release, once a beta has held up |
 
 ## Releasing
 

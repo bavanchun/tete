@@ -1,0 +1,10 @@
+name: Idea
+description: Something Tê Tê should do
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What you want to do
+      description: The job, before any idea of how it should look.
+    validations:
+      required: true
